@@ -92,6 +92,7 @@ function addToGallery(snapshotCanvas) {
   if (galleryEntries.length >= STRIP_MAX_PHOTOS) return;
 
   galleryEntries.push({ canvas: snapshotCanvas, time: Date.now() });
+  saveSessionGallery();
   renderGalleryThumb(snapshotCanvas, galleryEntries.length);
   galleryCount.textContent = `${galleryEntries.length} / ${STRIP_MAX_PHOTOS}`;
   if (galleryEmpty) galleryEmpty.style.display = "none";
@@ -171,6 +172,7 @@ const STRIP_FILE_BORDER = 36; // sebelumnya 24: bingkai lebih tebal agar motif t
 const STRIP_BOTTOM_PADDING = 120; // Extra padding for text
 const STRIP_FILE_GAP = 16;
 const STRIP_FILE_BG = "#ffffff";
+let stripPhotoRects = []; // posisi tiap foto di strip (dipakai hiasan per foto)
 
 function createPhotoStripCanvas() {
   if (galleryEntries.length === 0) return null;
@@ -193,9 +195,11 @@ function createPhotoStripCanvas() {
   const stripCtx = stripCanvas.getContext("2d");
 
   let cursorY = STRIP_FILE_BORDER;
+  stripPhotoRects = [];
   entries.forEach((entry, i) => {
     const h = scaledHeights[i];
     stripCtx.drawImage(entry.canvas, STRIP_FILE_BORDER, cursorY, targetW, h);
+    stripPhotoRects.push({ x: STRIP_FILE_BORDER, y: cursorY, w: targetW, h });
     cursorY += h + STRIP_FILE_GAP;
   });
 
@@ -222,6 +226,7 @@ function downloadPhotoStrip() {
 
 function resetEverything() {
   galleryEntries.length = 0;
+  clearSessionGallery();
   galleryStrip.innerHTML = "";
   galleryCount.textContent = `0 / ${STRIP_MAX_PHOTOS}`;
   if (galleryEmpty) {
@@ -1458,6 +1463,7 @@ filterBtns.forEach(btn => {
     btn.classList.add('bg-on-surface-variant', 'text-white', 'border-transparent');
     btn.classList.remove('bg-surface-container-highest', 'text-on-surface', 'border-outline/20');
     selectedFilter = btn.getAttribute('data-filter');
+    scheduleSessionSave();
   });
 });
 
@@ -1477,6 +1483,7 @@ gridBtns.forEach(btn => {
     GRID = parseInt(btn.getAttribute('data-grid'));
     SHATTER_COLS = GRID * 2;
     SHATTER_ROWS = GRID * 2;
+    scheduleSessionSave();
   });
 });
 
@@ -1495,6 +1502,7 @@ layoutBtns.forEach(btn => {
     btn.querySelector('.active-indicator').classList.add('opacity-100');
     currentLayout = btn.getAttribute('data-layout');
     STRIP_MAX_PHOTOS = parseInt(currentLayout);
+    scheduleSessionSave();
     galleryCount.textContent = `0 / ${STRIP_MAX_PHOTOS}`;
   });
 });
@@ -1684,8 +1692,8 @@ function openRules() {
       step(5, 'Ulangi sampai penuh',
         `Ulangi langkah 2 sampai 4 sampai ${n} foto terkumpul. Di HP, ketuk penghitung foto di atas layar untuk melihat foto sebelumnya.`),
       step(6, 'Hias dan simpan',
-        'Di editor: pilih warna dan gaya bingkai (polkadot, gingham, hati, dan lainnya), tempel stiker (ketuk stiker di foto lalu pilih warnanya), tulis memory log, ' +
-        'dan seret stiker ke tempat sampah untuk menghapusnya. Tekan Save Photo untuk mengunduh.'),
+        'Di editor, pakai tab Frame (warna, gaya, dan hiasan), Stickers (stiker lucu, warna, ukuran, dan putaran), serta Caption (catatan, gaya, dan font). ' +
+        'Hapus stiker dengan tombol Delete sticker. Tekan Save Photo untuk mengunduh.'),
     ].join('') + tips;
 
   el.style.display = 'flex';
@@ -1731,7 +1739,7 @@ function setupHelpButtons() {
     fsBtn.insertAdjacentElement('afterend', h);
   }
 }
-setupHelpButtons();
+safeSetup(setupHelpButtons);
 
 // ---- Landing page: "How it Works" disesuaikan dengan cara kerja aplikasi yang sebenarnya ----
 // (teks bawaan di index.html membahas unggah foto dan ekspor PDF, yang tidak ada di aplikasi ini)
@@ -1773,7 +1781,7 @@ function updateHowItWorks() {
     if (icon) icon.textContent = step.icon;
   });
 }
-updateHowItWorks();
+safeSetup(updateHowItWorks);
 
 function getFilterString() {
   if (selectedFilter === 'bw') {
@@ -1843,13 +1851,12 @@ stickerBtns.forEach(btn => {
   btn.addEventListener('click', () => {
     if (!currentEditCanvas) return;
     const emoji = btn.textContent.trim();
-    const x = currentEditCanvas.width / 2 + (Math.random() - 0.5) * 200;
-    const y = currentEditCanvas.height / 2 + (Math.random() - 0.5) * 200;
+    const { x, y } = stickerSpawnPoint();
 
     // Tiap stiker punya warna sendiri: warna pilihan di palet, atau warna asli tombolnya
     const iconEl = btn.querySelector('.material-symbols-outlined');
     const baseColor = iconEl ? getComputedStyle(iconEl).color : '#7b5455';
-    placedStickers.push({ emoji, x, y, size: 80, baseColor, color: currentStickerColor || baseColor });
+    placedStickers.push({ kind: 'icon', emoji, x, y, size: 80, rot: 0, baseColor, color: currentStickerColor || baseColor });
     setSelectedSticker(placedStickers.length - 1);
   });
 });
@@ -1875,17 +1882,21 @@ function syncStickerColorUI() {
     active = currentStickerColor ? currentStickerColor.toLowerCase() : 'auto';
   }
   bar.querySelectorAll('[data-color]').forEach((el) => {
-    el.style.boxShadow = el.dataset.color === active
-      ? '0 0 0 2px #fbf9f5, 0 0 0 4px #446279'
-      : 'none';
+    el.classList.toggle('on', el.dataset.color === active);
   });
   const hint = document.getElementById('stickerColorHint');
-  if (hint) hint.textContent = s ? '(stiker terpilih)' : '(untuk stiker berikutnya)';
+  if (hint) {
+    hint.textContent = s
+      ? (s.kind === 'emoji' ? '(emoji keep their own colors)' : '(sticker selected)')
+      : '(for the next sticker)';
+  }
 }
 
 function setSelectedSticker(i) {
   selectedStickerIndex = i;
   syncStickerColorUI();
+  syncStickerControls();
+  if (i >= 0) showEditorTab('stickers', false);
   redrawEditCanvas();
 }
 
@@ -1893,7 +1904,7 @@ function setSelectedSticker(i) {
 function applyStickerColor(color) {
   currentStickerColor = color;
   const s = placedStickers[selectedStickerIndex];
-  if (s) s.color = color || s.baseColor;
+  if (s && s.kind !== 'emoji') s.color = color || s.baseColor;
   syncStickerColorUI();
   redrawEditCanvas();
 }
@@ -1905,37 +1916,34 @@ function setupStickerColorPicker() {
 
   const bar = document.createElement('div');
   bar.id = 'stickerColorBar';
-  bar.style.cssText = 'margin-top:16px;padding-top:14px;border-top:1px dashed #d4c2c2;';
+  bar.className = 'pc-block';
 
   const title = document.createElement('div');
-  title.style.cssText = "font:700 13px 'Nunito Sans',sans-serif;color:#7b5455;margin-bottom:10px;";
+  title.className = 'pc-title';
   title.innerHTML =
-    'Sticker Color <span id="stickerColorHint" style="font-weight:400;font-size:11px;opacity:.65;"></span>';
+    '<span class="material-symbols-outlined">palette</span>Sticker Color <span id="stickerColorHint" class="pc-hint"></span>';
   bar.appendChild(title);
 
   const row = document.createElement('div');
-  row.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;align-items:center;';
+  row.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;';
   bar.appendChild(row);
 
   const autoBtn = document.createElement('button');
   autoBtn.type = 'button';
+  autoBtn.className = 'pc-pill';
   autoBtn.dataset.color = 'auto';
-  autoBtn.title = 'Warna asli stiker';
+  autoBtn.title = 'Original sticker color';
   autoBtn.textContent = 'Auto';
-  autoBtn.style.cssText =
-    "height:30px;padding:0 12px;border-radius:9999px;border:1px solid rgba(0,0,0,.25);" +
-    "background:#fff;color:#504444;font:700 12px 'Nunito Sans',sans-serif;cursor:pointer;touch-action:manipulation;";
   autoBtn.addEventListener('click', () => applyStickerColor(null));
   row.appendChild(autoBtn);
 
   STICKER_COLORS.forEach((color) => {
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'pc-swatch';
     b.dataset.color = color;
     b.title = color;
-    b.style.cssText =
-      `width:30px;height:30px;border-radius:9999px;background:${color};` +
-      'border:1px solid rgba(0,0,0,.25);cursor:pointer;touch-action:manipulation;';
+    b.style.background = color;
     b.addEventListener('click', () => applyStickerColor(color));
     row.appendChild(b);
   });
@@ -1944,23 +1952,32 @@ function setupStickerColorPicker() {
   const custom = document.createElement('input');
   custom.type = 'color';
   custom.value = '#7b5455';
-  custom.title = 'Warna lain';
-  custom.style.cssText =
-    'width:34px;height:30px;padding:0;border:1px solid rgba(0,0,0,.25);border-radius:6px;background:none;cursor:pointer;';
+  custom.title = 'Other color';
+  custom.className = 'pc-colorpick';
   custom.addEventListener('input', () => applyStickerColor(custom.value));
   row.appendChild(custom);
 
   grid.insertAdjacentElement('afterend', bar);
   syncStickerColorUI();
 }
-setupStickerColorPicker();
+safeSetup(setupStickerColorPicker);
 
 // ================= BINGKAI (FRAME) AESTHETIC =================
 // Selain warna, bingkai punya gaya (polkadot, gingham, hati, bintang, bunga, ...) dan hiasan
 // (jahitan, pita). Semuanya digambar dengan path kanvas, tanpa gambar eksternal.
 let currentFrameStyle = 'solid';
-let frameStitch = false;
-let frameTape = false;
+// Hiasan bingkai yang aktif (bisa dipilih beberapa sekaligus). Klip, paku, pita, kancing, dan lainnya
+// kini menjadi stiker di paket Craft/Scrapbook supaya bisa diletakkan di mana saja.
+const frameDeco = {
+  grain: true, washi: false, photoTape: false, corners: false, doubleLine: false, stitch: false, scallop: false,
+};
+let currentPhotoStyle = 'flat';
+const PHOTO_STYLES = [
+  { id: 'flat', label: 'Flat' },
+  { id: 'polaroid', label: 'Polaroid' },
+  { id: 'tilted', label: 'Tilted' },
+  { id: 'rounded', label: 'Rounded' },
+];
 
 function hexToRgb(hex) {
   let h = String(hex).replace('#', '');
@@ -2042,6 +2059,18 @@ function eachStaggered(w, h, step, fn) {
   }
 }
 
+// Pengacak berbenih agar motif acak (serat kraft, teks koran, coretan) selalu sama setiap digambar ulang
+function seededRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 // Menggambar motif bingkai di seluruh kanvas (foto digambar di atasnya, jadi motif tampak di tepi)
 function drawFramePattern(ctx, w, h, base, style, scale = 1) {
   if (!style || style === 'solid') return;
@@ -2108,6 +2137,179 @@ function drawFramePattern(ctx, w, h, base, style, scale = 1) {
       });
       break;
     }
+    // ---- Kertas scrapbook ----
+    case 'kraft': {
+      // Kertas kraft: nuansa cokelat di atas warna bingkai, dengan serat dan bintik
+      const rng = seededRng(11);
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = '#b58a5a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalAlpha = 1;
+      const fibers = Math.max(40, Math.min(2600, Math.round((w * h) / (900 * s * s))));
+      ctx.lineCap = 'round';
+      for (let i = 0; i < fibers; i++) {
+        const x = rng() * w;
+        const y = rng() * h;
+        const len = (5 + rng() * 14) * s;
+        const ang = rng() * Math.PI;
+        ctx.strokeStyle = rng() < 0.6 ? 'rgba(92,62,32,0.22)' : 'rgba(255,240,215,0.3)';
+        ctx.lineWidth = Math.max(0.6, (0.8 + rng() * 0.8) * s);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(70,45,20,0.25)';
+      for (let i = 0; i < fibers / 3; i++) ctx.fillRect(rng() * w, rng() * h, 1.4 * s, 1.4 * s);
+      break;
+    }
+    case 'lined': {
+      // Kertas buku tulis: garis biru, garis margin merah, dan lubang binder
+      const light = colorLuminance(base) > 0.5;
+      const gap = 30 * s;
+      ctx.strokeStyle = light ? 'rgba(80,130,200,0.5)' : 'rgba(255,255,255,0.4)';
+      ctx.lineWidth = Math.max(1, 1.5 * s);
+      for (let y = gap; y < h; y += gap) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = light ? 'rgba(224,83,61,0.55)' : 'rgba(255,150,130,0.7)';
+      ctx.lineWidth = Math.max(1, 2 * s);
+      ctx.beginPath();
+      ctx.moveTo(26 * s, 0);
+      ctx.lineTo(26 * s, h);
+      ctx.stroke();
+      ctx.fillStyle = light ? 'rgba(0,0,0,0.16)' : 'rgba(0,0,0,0.3)';
+      [0.12, 0.5, 0.88].forEach((f) => {
+        ctx.beginPath();
+        ctx.arc(12 * s, h * f, 5.5 * s, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      break;
+    }
+    case 'grid': {
+      // Kertas milimeter / kotak-kotak
+      const light = colorLuminance(base) > 0.5;
+      const g = 20 * s;
+      for (let i = 0, x = 0; x < w; i++, x += g) {
+        ctx.strokeStyle = light ? (i % 5 === 0 ? 'rgba(100,150,200,0.55)' : 'rgba(100,150,200,0.3)') : (i % 5 === 0 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.22)');
+        ctx.lineWidth = Math.max(0.8, (i % 5 === 0 ? 1.6 : 1) * s);
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let i = 0, y = 0; y < h; i++, y += g) {
+        ctx.strokeStyle = light ? (i % 5 === 0 ? 'rgba(100,150,200,0.55)' : 'rgba(100,150,200,0.3)') : (i % 5 === 0 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.22)');
+        ctx.lineWidth = Math.max(0.8, (i % 5 === 0 ? 1.6 : 1) * s);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'news': {
+      // Kertas koran: sedikit menguning, kolom teks abu-abu kecil dan judul tebal
+      const rng = seededRng(5);
+      const light = colorLuminance(base) > 0.5;
+      if (light) {
+        ctx.globalAlpha = 0.3;
+        ctx.fillStyle = '#d9cfae';
+        ctx.fillRect(0, 0, w, h);
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = light ? 'rgba(50,50,50,0.38)' : 'rgba(255,255,255,0.35)';
+      const colW = 120 * s;
+      const gutter = 14 * s;
+      const lineH = 10 * s;
+      for (let cx = 6 * s; cx < w; cx += colW + gutter) {
+        for (let y = 6 * s; y < h; y += lineH) {
+          const r = rng();
+          if (r < 0.06) {
+            ctx.fillRect(cx, y, colW * (0.5 + rng() * 0.5), 6 * s);
+            y += 6 * s;
+          } else if (r < 0.13) {
+            y += lineH * 0.8;
+          } else {
+            ctx.fillRect(cx, y, colW * (0.55 + rng() * 0.45), 2.2 * s);
+          }
+        }
+      }
+      break;
+    }
+    case 'airmail': {
+      // Pinggiran surat pos udara: garis diagonal merah dan biru
+      const band = 16 * s;
+      const period = band * 4;
+      ctx.globalAlpha = 0.9;
+      ctx.translate(w / 2, h / 2);
+      ctx.rotate(-Math.PI / 4);
+      const len = Math.hypot(w, h);
+      for (let x = -len; x < len; x += period) {
+        ctx.fillStyle = '#e0533d';
+        ctx.fillRect(x, -len, band, len * 2);
+        ctx.fillStyle = '#446279';
+        ctx.fillRect(x + band * 2, -len, band, len * 2);
+      }
+      break;
+    }
+    case 'doodle': {
+      // Coretan tangan: hati, bintang, gelombang, matahari, plus, dan spiral
+      const rng = seededRng(21);
+      const light = colorLuminance(base) > 0.5;
+      ctx.strokeStyle = light ? 'rgba(90,70,70,0.45)' : 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = Math.max(1, 1.8 * s);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      let i = 0;
+      eachStaggered(w, h, 56 * s, (x, y) => {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate((rng() - 0.5) * 0.7);
+        const k = i++ % 6;
+        if (k === 0) {
+          pathHeart(ctx, 0, 0, 18 * s);
+          ctx.stroke();
+        } else if (k === 1) {
+          pathStar(ctx, 0, 0, 10 * s, 5, 0.45);
+          ctx.stroke();
+        } else if (k === 2) {
+          ctx.beginPath();
+          ctx.moveTo(-14 * s, 0);
+          for (let j = 0; j < 4; j++) {
+            ctx.quadraticCurveTo(-14 * s + j * 7 * s + 3.5 * s, (j % 2 ? 4 : -4) * s, -14 * s + (j + 1) * 7 * s, 0);
+          }
+          ctx.stroke();
+        } else if (k === 3) {
+          ctx.beginPath();
+          ctx.arc(0, 0, 6 * s, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          for (let a = 0; a < 8; a++) {
+            const ang = (a * Math.PI) / 4;
+            ctx.moveTo(Math.cos(ang) * 9 * s, Math.sin(ang) * 9 * s);
+            ctx.lineTo(Math.cos(ang) * 13 * s, Math.sin(ang) * 13 * s);
+          }
+          ctx.stroke();
+        } else if (k === 4) {
+          ctx.beginPath();
+          ctx.moveTo(-6 * s, 0);
+          ctx.lineTo(6 * s, 0);
+          ctx.moveTo(0, -6 * s);
+          ctx.lineTo(0, 6 * s);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          for (let a = 0; a < 12; a += 0.4) ctx.lineTo(Math.cos(a) * a * s, Math.sin(a) * a * s);
+          ctx.stroke();
+        }
+        ctx.restore();
+      });
+      break;
+    }
     default:
       break;
   }
@@ -2135,52 +2337,235 @@ function pickTapeColors(base) {
   return [first, second];
 }
 
-// Hiasan di atas foto: garis jahitan di tepi dan potongan pita (washi tape) di sudut
-function drawFrameExtras(ctx, w, h, base, scale = 1, opts = {}) {
+// Potongan pita (washi tape)
+function drawTapePiece(ctx, cx, cy, ang, color, tw, th, s) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(ang);
+  ctx.globalAlpha = 0.85;
+  // Bayangan tipis agar pita tetap terpisah dari bingkai
+  ctx.shadowColor = 'rgba(0,0,0,0.22)';
+  ctx.shadowBlur = 5 * s;
+  ctx.shadowOffsetY = 2 * s;
+  ctx.fillStyle = color;
+  ctx.fillRect(-tw / 2, -th / 2, tw, th);
+  ctx.shadowColor = 'transparent';
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = '#ffffff';
+  for (let x = -tw / 2 + 8 * s; x < tw / 2; x += 16 * s) ctx.fillRect(x, -th / 2, 6 * s, th);
+  ctx.restore();
+}
+
+// Pita washi selebar bingkai (variant 0 = garis, 1 = titik)
+function drawWashiBand(ctx, x, y, bw, bh, color, s, variant) {
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.shadowColor = 'rgba(0,0,0,0.2)';
+  ctx.shadowBlur = 4 * s;
+  ctx.shadowOffsetY = 1.5 * s;
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, bw, bh);
+  ctx.shadowColor = 'transparent';
+  ctx.globalAlpha = 0.42;
+  ctx.fillStyle = '#ffffff';
+  if (variant === 0) {
+    for (let xx = x + 6 * s; xx < x + bw; xx += 16 * s) ctx.fillRect(xx, y, 6 * s, bh);
+  } else {
+    for (let xx = x + 8 * s; xx < x + bw; xx += 18 * s) {
+      for (let yy = y + bh * 0.3; yy < y + bh; yy += bh * 0.45) {
+        ctx.beginPath();
+        ctx.arc(xx, yy, 2.4 * s, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// Palet warna tiap kertas scrapbook, agar pita dan hiasan menyatu dengan gaya bingkainya
+function framePalette(style, base) {
+  const P = {
+    kraft: { tapes: ['#f3e7cf', '#c97b5a', '#a9b79b'], ink: '#5a3d27' },
+    lined: { tapes: ['#9ec1e6', '#f5d77a', '#f2b5c4'], ink: '#35527a' },
+    grid: { tapes: ['#a8d8c0', '#f4a38c', '#9ec1e6'], ink: '#35627a' },
+    news: { tapes: ['#e8e1cf', '#c8453b', '#4b4b4b'], ink: '#2f2f2f' },
+    airmail: { tapes: ['#e0533d', '#446279', '#f3ead7'], ink: '#33405a' },
+    doodle: { tapes: ['#f4a6b8', '#abcae5', '#f7d774'], ink: '#6a5555' },
+  };
+  if (P[style]) return P[style];
+  const [a, b] = pickTapeColors(base);
+  return { tapes: [a, b, '#f7d774'], ink: colorLuminance(base) > 0.6 ? '#6a5555' : '#fff8e7' };
+}
+
+// Tiga warna pita yang cukup kontras dengan warna bingkai
+function frameTapes(style, base) {
+  const pal = framePalette(style, base).tapes;
+  const ok = pal.filter((c) => colorDistance(c, base) >= 55);
+  const pool = ok.length >= 2 ? ok : pickTapeColors(base).concat(pal);
+  return [pool[0], pool[1] || pool[0], pool[2] || pool[0]];
+}
+
+// Butiran kertas dan vignette halus di seluruh bingkai (di balik foto)
+function drawPaperGrain(ctx, w, h, base, s) {
+  const rng = seededRng(97);
+  const light = colorLuminance(base) > 0.5;
+  ctx.save();
+  const n = Math.min(4200, Math.round((w * h) / (380 * s * s)));
+  for (let i = 0; i < n; i++) {
+    const x = rng() * w;
+    const y = rng() * h;
+    ctx.fillStyle = i % 2
+      ? (light ? 'rgba(90,70,50,0.07)' : 'rgba(255,255,255,0.06)')
+      : (light ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.12)');
+    ctx.fillRect(x, y, (1 + rng() * 1.6) * s, (1 + rng() * 1.6) * s);
+  }
+  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.62);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(60,40,20,0.10)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+// Hiasan di BALIK foto: butiran kertas dan tepi bergelombang (renda)
+function drawFrameBehind(ctx, w, h, base, deco, style, scale = 1) {
+  if (!deco) return;
   const s = scale;
-  if (opts.stitch) {
+  const [c1] = frameTapes(style, base);
+
+  if (deco.grain) drawPaperGrain(ctx, w, h, base, s);
+
+  if (deco.scallop) {
+    const r = 9 * s;
+    const stepS = r * 2;
+    ctx.save();
+    ctx.fillStyle = c1;
+    ctx.globalAlpha = 0.9;
+    for (let x = r; x < w + r; x += stepS) {
+      ctx.beginPath();
+      ctx.arc(x, 0, r, 0, Math.PI);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x, h, r, Math.PI, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let y = r; y < h + r; y += stepS) {
+      ctx.beginPath();
+      ctx.arc(0, y, r, -Math.PI / 2, Math.PI / 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(w, y, r, Math.PI / 2, Math.PI * 1.5);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+// Hiasan di ATAS foto dan catatan. rects: posisi tiap foto beserta kartunya (lihat layoutRects)
+function drawFrameFront(ctx, w, h, base, deco, rects, style, scale = 1) {
+  if (!deco) return;
+  const s = scale;
+  const [c1, c2] = frameTapes(style, base);
+  const pal = framePalette(style, base);
+  const lightFrame = colorLuminance(base) > 0.6;
+  const rs = rects || [];
+
+  // Menjalankan fn pada tiap foto dengan putaran yang sama dengan kartunya
+  const eachRect = (fn) => rs.forEach((r, i) => {
+    ctx.save();
+    if (r.rot) {
+      ctx.translate(r.cx, r.cy);
+      ctx.rotate(r.rot);
+      ctx.translate(-r.cx, -r.cy);
+    }
+    fn(r, i);
+    ctx.restore();
+  });
+
+  if (deco.doubleLine) {
+    eachRect((r) => {
+      ctx.strokeStyle = lightFrame ? hexToRgba(pal.ink, 0.55) : 'rgba(255,255,255,0.8)';
+      ctx.lineWidth = 1.5 * s;
+      ctx.strokeRect(r.cardX - 5.5 * s, r.cardY - 5.5 * s, r.cardW + 11 * s, r.cardH + 11 * s);
+      ctx.strokeStyle = lightFrame ? hexToRgba(pal.ink, 0.3) : 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1 * s;
+      ctx.strokeRect(r.cardX - 9 * s, r.cardY - 9 * s, r.cardW + 18 * s, r.cardH + 18 * s);
+    });
+  }
+
+  if (deco.stitch) {
     ctx.save();
     ctx.setLineDash([10 * s, 7 * s]);
     ctx.lineWidth = Math.max(1.5, 2.5 * s);
-    ctx.strokeStyle = colorLuminance(base) > 0.6 ? 'rgba(80,68,68,0.55)' : 'rgba(255,255,255,0.85)';
+    ctx.strokeStyle = lightFrame ? hexToRgba(pal.ink, 0.6) : 'rgba(255,255,255,0.85)';
     const m = 12 * s;
     ctx.strokeRect(m, m, w - m * 2, h - m * 2);
     ctx.restore();
   }
-  if (opts.tape) {
-    const tw = 130 * s;
-    const th = 36 * s;
-    const piece = (cx, cy, ang, color) => {
+
+  if (deco.washi) {
+    drawWashiBand(ctx, 0, 8 * s, w, 24 * s, c1, s, 0);
+    drawWashiBand(ctx, 0, h - 18 * s, w, 16 * s, c2, s, 1);
+  }
+
+  if (deco.corners) {
+    const L = 30 * s;
+    const o = 2 * s;
+    const cornerColor = lightFrame ? pal.ink : '#fff8e7';
+    eachRect((r) => {
       ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(ang);
-      ctx.globalAlpha = 0.85;
-      // Bayangan tipis agar pita tetap terpisah dari bingkai
-      ctx.shadowColor = 'rgba(0,0,0,0.22)';
-      ctx.shadowBlur = 5 * s;
-      ctx.shadowOffsetY = 2 * s;
-      ctx.fillStyle = color;
-      ctx.fillRect(-tw / 2, -th / 2, tw, th);
-      ctx.shadowColor = 'transparent';
-      ctx.globalAlpha = 0.35;
-      ctx.fillStyle = '#ffffff';
-      for (let x = -tw / 2 + 8 * s; x < tw / 2; x += 16 * s) ctx.fillRect(x, -th / 2, 6 * s, th);
+      ctx.fillStyle = cornerColor;
+      ctx.shadowColor = 'rgba(0,0,0,0.28)';
+      ctx.shadowBlur = 4 * s;
+      ctx.shadowOffsetY = 1.5 * s;
+      const tri = (x, y, dx, dy) => {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + dx * L, y);
+        ctx.lineTo(x, y + dy * L);
+        ctx.closePath();
+        ctx.fill();
+      };
+      tri(r.x - o, r.y - o, 1, 1);
+      tri(r.x + r.w + o, r.y - o, -1, 1);
+      tri(r.x - o, r.y + r.h + o, 1, -1);
+      tri(r.x + r.w + o, r.y + r.h + o, -1, -1);
       ctx.restore();
-    };
-    const [tapeA, tapeB] = pickTapeColors(base);
-    piece(34 * s, 34 * s, -Math.PI / 4, tapeA);
-    piece(w - 34 * s, h - 34 * s, -Math.PI / 4, tapeB);
+    });
+  }
+
+  if (deco.photoTape) {
+    eachRect((r, i) => {
+      drawTapePiece(ctx, r.cardX + r.cardW * 0.5, r.cardY, (i % 2 === 0 ? -1 : 1) * 0.06, i % 2 === 0 ? c1 : c2, 84 * s, 26 * s, s);
+    });
   }
 }
 
 const FRAME_STYLES = [
-  { id: 'solid', label: 'Polos' },
-  { id: 'dots', label: 'Polkadot' },
-  { id: 'gingham', label: 'Gingham' },
-  { id: 'stripes', label: 'Garis' },
-  { id: 'hearts', label: 'Hati' },
-  { id: 'stars', label: 'Bintang' },
-  { id: 'flowers', label: 'Bunga' },
+  { id: 'solid', label: 'Plain', group: 'classic' },
+  { id: 'dots', label: 'Dots', group: 'classic' },
+  { id: 'gingham', label: 'Gingham', group: 'classic' },
+  { id: 'stripes', label: 'Stripes', group: 'classic' },
+  { id: 'hearts', label: 'Hearts', group: 'classic' },
+  { id: 'stars', label: 'Stars', group: 'classic' },
+  { id: 'flowers', label: 'Flowers', group: 'classic' },
+  { id: 'kraft', label: 'Kraft', group: 'scrapbook' },
+  { id: 'lined', label: 'Lined', group: 'scrapbook' },
+  { id: 'grid', label: 'Graph', group: 'scrapbook' },
+  { id: 'news', label: 'News', group: 'scrapbook' },
+  { id: 'airmail', label: 'Airmail', group: 'scrapbook' },
+  { id: 'doodle', label: 'Doodle', group: 'scrapbook' },
+];
+
+// Hiasan yang bisa dinyalakan bersamaan (urutan = urutan tombol)
+const FRAME_DECOS = [
+  ['grain', 'Paper Grain'],
+  ['washi', 'Washi Strips'],
+  ['photoTape', 'Photo Tape'],
+  ['corners', 'Photo Corners'],
+  ['doubleLine', 'Photo Outline'],
+  ['stitch', 'Stitching'],
+  ['scallop', 'Lace Edge'],
 ];
 
 // Pratinjau kecil tiap gaya memakai warna bingkai yang sedang dipilih
@@ -2198,23 +2583,20 @@ function renderFrameStylePreviews() {
     pctx.fillStyle = '#e4e2de';
     pctx.fillRect(c.width * 0.28, c.height * 0.28, c.width * 0.44, c.height * 0.44);
   });
+  renderPhotoStylePreviews();
 }
 
 function syncFrameStyleUI() {
   const bar = document.getElementById('frameStyleBar');
   if (!bar) return;
   bar.querySelectorAll('button[data-style]').forEach((chip) => {
-    const cv = chip.querySelector('canvas');
-    if (cv) {
-      cv.style.boxShadow = chip.dataset.style === currentFrameStyle
-        ? '0 0 0 2px #fbf9f5, 0 0 0 4px #446279'
-        : 'none';
-    }
+    chip.classList.toggle('on', chip.dataset.style === currentFrameStyle);
+  });
+  bar.querySelectorAll('button[data-photo]').forEach((chip) => {
+    chip.classList.toggle('on', chip.dataset.photo === currentPhotoStyle);
   });
   bar.querySelectorAll('button[data-toggle]').forEach((pill) => {
-    const on = pill.dataset.toggle === 'stitch' ? frameStitch : frameTape;
-    pill.style.background = on ? '#446279' : '#ffffff';
-    pill.style.color = on ? '#ffffff' : '#504444';
+    pill.classList.toggle('on', !!frameDeco[pill.dataset.toggle]);
   });
 }
 
@@ -2224,51 +2606,78 @@ function setupFrameStylePicker() {
 
   const bar = document.createElement('div');
   bar.id = 'frameStyleBar';
-  bar.style.cssText = 'margin-top:16px;padding-top:14px;border-top:1px dashed #d4c2c2;';
+  bar.className = 'pc-block';
 
-  const title = document.createElement('div');
-  title.style.cssText = "font:700 13px 'Nunito Sans',sans-serif;color:#7b5455;margin-bottom:10px;";
-  title.textContent = 'Frame Style';
-  bar.appendChild(title);
+  const makeTitle = (icon, text, hint) => {
+    const t = document.createElement('div');
+    t.className = 'pc-title';
+    t.innerHTML =
+      `<span class="material-symbols-outlined">${icon}</span>${text}` +
+      (hint ? ` <span class="pc-hint">${hint}</span>` : '');
+    return t;
+  };
 
-  const grid = document.createElement('div');
-  grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:10px;';
-  FRAME_STYLES.forEach((st) => {
+  // --- Kertas (gaya bingkai)
+  bar.appendChild(makeTitle('texture', 'Paper'));
+  [['classic', 'Classic'], ['scrapbook', 'Scrapbook Paper']].forEach(([groupId, groupLabel]) => {
+    const label = document.createElement('div');
+    label.className = 'pc-sub';
+    label.textContent = groupLabel;
+    bar.appendChild(label);
+
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:8px;';
+    FRAME_STYLES.filter((st) => st.group === groupId).forEach((st) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'pc-chip';
+      chip.dataset.style = st.id;
+      chip.innerHTML = `<canvas width="64" height="64" data-style="${st.id}"></canvas><span>${st.label}</span>`;
+      chip.addEventListener('click', () => {
+        currentFrameStyle = st.id;
+        syncFrameStyleUI();
+        redrawEditCanvas();
+      });
+      grid.appendChild(chip);
+    });
+    bar.appendChild(grid);
+  });
+
+  // --- Gaya foto
+  const photoTitle = makeTitle('photo_library', 'Photo Style');
+  photoTitle.style.marginTop = '18px';
+  bar.appendChild(photoTitle);
+  const photoGrid = document.createElement('div');
+  photoGrid.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:8px;';
+  PHOTO_STYLES.forEach((ps) => {
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.dataset.style = st.id;
-    chip.style.cssText = 'padding:0;border:none;background:none;cursor:pointer;text-align:center;touch-action:manipulation;';
-    chip.innerHTML =
-      `<canvas width="64" height="64" data-style="${st.id}" ` +
-      'style="width:100%;aspect-ratio:1/1;border-radius:10px;display:block;border:1px solid rgba(0,0,0,.15);"></canvas>' +
-      `<span style="display:block;margin-top:4px;font:600 10px 'Nunito Sans',sans-serif;color:#504444;">${st.label}</span>`;
+    chip.className = 'pc-chip';
+    chip.dataset.photo = ps.id;
+    chip.innerHTML = `<canvas width="64" height="64" data-photo="${ps.id}"></canvas><span>${ps.label}</span>`;
     chip.addEventListener('click', () => {
-      currentFrameStyle = st.id;
+      currentPhotoStyle = ps.id;
       syncFrameStyleUI();
       redrawEditCanvas();
     });
-    grid.appendChild(chip);
+    photoGrid.appendChild(chip);
   });
-  bar.appendChild(grid);
+  bar.appendChild(photoGrid);
 
+  // --- Hiasan bingkai
+  const decoTitle = makeTitle('auto_awesome', 'Details', '(pick several)');
+  decoTitle.style.marginTop = '18px';
+  bar.appendChild(decoTitle);
   const extras = document.createElement('div');
-  extras.style.cssText = 'margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;';
-  const extrasLabel = document.createElement('span');
-  extrasLabel.textContent = 'Hiasan';
-  extrasLabel.style.cssText = "font:600 11px 'Nunito Sans',sans-serif;color:#504444;margin-right:2px;";
-  extras.appendChild(extrasLabel);
-
-  [['stitch', 'Jahitan'], ['tape', 'Pita']].forEach(([key, label]) => {
+  extras.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;';
+  FRAME_DECOS.forEach(([key, label]) => {
     const pill = document.createElement('button');
     pill.type = 'button';
+    pill.className = 'pc-pill';
     pill.dataset.toggle = key;
     pill.textContent = label;
-    pill.style.cssText =
-      "height:30px;padding:0 14px;border-radius:9999px;border:1px solid rgba(0,0,0,.25);" +
-      "font:700 12px 'Nunito Sans',sans-serif;cursor:pointer;touch-action:manipulation;";
     pill.addEventListener('click', () => {
-      if (key === 'stitch') frameStitch = !frameStitch;
-      else frameTape = !frameTape;
+      frameDeco[key] = !frameDeco[key];
       syncFrameStyleUI();
       redrawEditCanvas();
     });
@@ -2276,11 +2685,18 @@ function setupFrameStylePicker() {
   });
   bar.appendChild(extras);
 
+  const tip = document.createElement('div');
+  tip.className = 'pc-hint';
+  tip.style.cssText = 'margin-top:10px;line-height:1.5;';
+  tip.textContent = 'Looking for clips, pins, tape, or buttons? They are in the Stickers tab, so you can place them anywhere.';
+  bar.appendChild(tip);
+
   colors.insertAdjacentElement('afterend', bar);
   renderFrameStylePreviews();
   syncFrameStyleUI();
 }
-setupFrameStylePicker();
+safeSetup(setupFrameStylePicker);
+
 
 // ================= CATATAN (MEMORY LOG) =================
 // Gaya catatan: otomatis | teks saja | label | panel. Warna teks: otomatis | putih | hitam.
@@ -2288,9 +2704,55 @@ setupFrameStylePicker();
 // Catatan panjang otomatis dipecah menjadi beberapa baris (paragraf), maksimal 4 baris.
 let captionStyle = 'auto';
 let captionInk = 'auto';
+let captionFontId = 'typewriter';
 const CAPTION_MAX_LINES = 4;
 const CAPTION_BASE_PANEL_H = STRIP_BOTTOM_PADDING - STRIP_FILE_GAP - 20; // tinggi area catatan untuk 1 baris
 const CAPTION_PANEL_RADIUS = 0; // 0 = persegi panjang bersudut lurus; isi mis. 16 untuk sudut membulat
+const CAPTION_LABEL_RADIUS = 0; // label juga bersudut lurus agar menyatu dengan foto
+
+// Pilihan font catatan. scale menyamakan ukuran visual antar font, lh = tinggi baris.
+const CAPTION_FONTS = [
+  { id: 'typewriter', label: 'Typewriter', family: "'Courier Prime', monospace", weight: '700', scale: 1, lh: 1.35, ui: 13 },
+  { id: 'hand', label: 'Handwriting', family: "'Nanum Pen Script', cursive", weight: '400', scale: 1.5, lh: 1.15, ui: 17 },
+  { id: 'gaegu', label: 'Gaegu', family: "'Gaegu', cursive", weight: '700', scale: 1.2, lh: 1.25, ui: 15 },
+  { id: 'baloo', label: 'Baloo', family: "'Baloo 2', sans-serif", weight: '700', scale: 1, lh: 1.3, ui: 14 },
+  { id: 'dancing', label: 'Dancing', family: "'Dancing Script', cursive", weight: '700', scale: 1.15, lh: 1.25, ui: 15 },
+];
+
+function captionFontDef() {
+  return CAPTION_FONTS.find((f) => f.id === captionFontId) || CAPTION_FONTS[0];
+}
+
+function captionFontCss(size) {
+  const f = captionFontDef();
+  return `${f.weight} ${size}px ${f.family}`;
+}
+
+// Courier Prime dan Nanum Pen Script sudah dimuat index.html; sisanya dimuat di sini
+function loadExtraCaptionFonts() {
+  if (document.getElementById('captionFontsLink')) return;
+  const link = document.createElement('link');
+  link.id = 'captionFontsLink';
+  link.rel = 'stylesheet';
+  link.href =
+    'https://fonts.googleapis.com/css2?family=Gaegu:wght@400;700&family=Baloo+2:wght@600;700&family=Dancing+Script:wght@600;700&display=swap';
+  document.head.appendChild(link);
+}
+
+// Kanvas hanya bisa memakai font yang sudah selesai dimuat
+function ensureCaptionFont(def) {
+  if (!document.fonts || !document.fonts.load) return Promise.resolve();
+  return document.fonts.load(`${def.weight} 22px ${def.family}`, 'Aa').catch(() => {});
+}
+
+function rectPath(ctx, x, y, w, h, r) {
+  if (r > 0) {
+    pathRoundRect(ctx, x, y, w, h, r);
+  } else {
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+  }
+}
 
 // Memecah teks menjadi baris-baris yang tidak melebihi maxW (huruf dipatahkan jika satu kata terlalu panjang)
 function wrapCaption(ctx, text, maxW) {
@@ -2329,13 +2791,15 @@ function wrapCaption(ctx, text, maxW) {
 
 // Menghitung baris, ukuran huruf, dan tambahan tinggi kanvas yang dibutuhkan catatan
 function layoutCaption(ctx, w, text) {
+  const f = captionFontDef();
   const maxW = w - STRIP_FILE_BORDER * 2 - 48;
-  let size = 22;
+  const minSize = Math.round(14 * f.scale);
+  let size = Math.round(22 * f.scale);
   let lines;
   for (;;) {
-    ctx.font = `bold ${size}px 'Courier Prime', monospace`;
+    ctx.font = captionFontCss(size);
     lines = wrapCaption(ctx, text, maxW);
-    if (lines.length <= CAPTION_MAX_LINES || size <= 14) break;
+    if (lines.length <= CAPTION_MAX_LINES || size <= minSize) break;
     size -= 2;
   }
   if (lines.length > CAPTION_MAX_LINES) {
@@ -2344,13 +2808,13 @@ function layoutCaption(ctx, w, text) {
     while (last.length > 1 && ctx.measureText(`${last}…`).width > maxW) last = last.slice(0, -1);
     lines[CAPTION_MAX_LINES - 1] = `${last}…`;
   }
-  const lineH = Math.round(size * 1.35);
+  const lineH = Math.round(size * f.lh);
   const blockH = lines.length * lineH;
   const panelH = Math.max(CAPTION_BASE_PANEL_H, blockH + 28);
-  return { lines, size, lineH, blockH, panelH, extra: panelH - CAPTION_BASE_PANEL_H };
+  return { lines, size, fontCss: captionFontCss(size), lineH, blockH, panelH, extra: panelH - CAPTION_BASE_PANEL_H };
 }
 
-function drawCaption(ctx, w, h, base, layout) {
+function drawCaption(ctx, w, h, base, layout, inset = STRIP_FILE_BORDER) {
   let mode = captionStyle;
   if (mode === 'auto') mode = currentFrameStyle === 'solid' ? 'text' : 'label';
 
@@ -2361,35 +2825,28 @@ function drawCaption(ctx, w, h, base, layout) {
   else ink = mode === 'text' && !frameIsLight ? '#ffffff' : '#1b1c1a';
   const plate = ink === '#ffffff' ? '#1b1c1a' : '#ffffff';
 
-  const { lines, size, lineH, blockH, panelH, extra } = layout;
+  const { lines, fontCss, lineH, blockH, panelH, extra } = layout;
   const py = h - STRIP_BOTTOM_PADDING - extra + STRIP_FILE_GAP; // tepi atas area catatan
   const cy = py + panelH / 2;
 
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `bold ${size}px 'Courier Prime', monospace`;
+  ctx.font = fontCss;
 
   if (mode === 'panel') {
     // Persegi panjang selebar foto, di area bawah strip
-    const px = STRIP_FILE_BORDER;
-    const pw = w - STRIP_FILE_BORDER * 2;
-    if (CAPTION_PANEL_RADIUS > 0) {
-      pathRoundRect(ctx, px, py, pw, panelH, CAPTION_PANEL_RADIUS);
-    } else {
-      ctx.beginPath();
-      ctx.rect(px, py, pw, panelH);
-    }
+    rectPath(ctx, inset, py, w - inset * 2, panelH, CAPTION_PANEL_RADIUS);
     ctx.globalAlpha = 0.95;
     ctx.fillStyle = plate;
     ctx.fill();
     ctx.globalAlpha = 1;
   } else if (mode === 'label') {
-    // Label selebar teks
+    // Label selebar teks, bersudut lurus
     const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
     const pw = Math.min(textW + 40, w - 24);
     const ph = blockH + 20;
-    pathRoundRect(ctx, (w - pw) / 2, cy - ph / 2, pw, ph, Math.min(ph / 2, 22));
+    rectPath(ctx, (w - pw) / 2, cy - ph / 2, pw, ph, CAPTION_LABEL_RADIUS);
     ctx.globalAlpha = 0.92;
     ctx.fillStyle = plate;
     ctx.fill();
@@ -2412,8 +2869,7 @@ function drawCaption(ctx, w, h, base, layout) {
 }
 
 function setPillActive(btn, on) {
-  btn.style.background = on ? '#446279' : '#ffffff';
-  btn.style.color = on ? '#ffffff' : '#504444';
+  btn.classList.toggle('on', on);
 }
 
 function syncCaptionUI() {
@@ -2425,32 +2881,37 @@ function syncCaptionUI() {
   bar.querySelectorAll('button[data-cap-ink]').forEach((b) => {
     setPillActive(b, b.dataset.capInk === captionInk);
   });
+  bar.querySelectorAll('button[data-cap-font]').forEach((b) => {
+    setPillActive(b, b.dataset.capFont === captionFontId);
+  });
 }
 
 function setupCaptionControls() {
   const input = document.querySelector('.typewriter-input');
   if (!input || document.getElementById('captionStyleBar')) return;
-  input.maxLength = 140; // catatan sangat panjang tidak muat di strip
+  input.maxLength = 140; // a very long caption will not fit on the strip
+  loadExtraCaptionFonts();
 
   const bar = document.createElement('div');
   bar.id = 'captionStyleBar';
-  bar.style.cssText = 'margin-top:12px;display:flex;flex-direction:column;gap:10px;';
+  bar.style.cssText = 'margin-top:14px;display:flex;flex-direction:column;gap:14px;';
 
+  // items: [value, text, extra style (optional)]
   const makeRow = (labelText, items, dataAttr, onPick) => {
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;';
-    const label = document.createElement('span');
+    const label = document.createElement('div');
+    label.className = 'pc-sub';
     label.textContent = labelText;
-    label.style.cssText = "flex:0 0 100%;font:600 11px 'Nunito Sans',sans-serif;color:#504444;";
+    label.style.cssText = 'flex:0 0 100%;margin:0 0 2px;';
     row.appendChild(label);
-    items.forEach(([value, text]) => {
+    items.forEach(([value, text, extra]) => {
       const pill = document.createElement('button');
       pill.type = 'button';
+      pill.className = 'pc-pill';
       pill.dataset[dataAttr] = value;
       pill.textContent = text;
-      pill.style.cssText =
-        "height:28px;padding:0 12px;border-radius:9999px;border:1px solid rgba(0,0,0,.25);" +
-        "font:700 11px 'Nunito Sans',sans-serif;cursor:pointer;touch-action:manipulation;";
+      if (extra) pill.style.cssText = extra;
       pill.addEventListener('click', () => {
         onPick(value);
         syncCaptionUI();
@@ -2461,62 +2922,1661 @@ function setupCaptionControls() {
     return row;
   };
 
-  bar.appendChild(makeRow('Gaya catatan', [
-    ['auto', 'Otomatis'], ['text', 'Teks'], ['label', 'Label'], ['panel', 'Panel'],
+  bar.appendChild(makeRow('Caption style', [
+    ['auto', 'Auto'], ['text', 'Text'], ['label', 'Label'], ['panel', 'Panel'],
   ], 'capStyle', (v) => { captionStyle = v; }));
-  bar.appendChild(makeRow('Warna teks', [
-    ['auto', 'Auto'], ['white', 'Putih'], ['black', 'Hitam'],
+  bar.appendChild(makeRow('Text color', [
+    ['auto', 'Auto'], ['white', 'White'], ['black', 'Black'],
   ], 'capInk', (v) => { captionInk = v; }));
+  bar.appendChild(makeRow(
+    'Font',
+    CAPTION_FONTS.map((f) => [f.id, f.label, `font-family:${f.family};font-weight:${f.weight};font-size:${f.ui}px;`]),
+    'capFont',
+    (v) => {
+      captionFontId = v;
+      // Gambar ulang setelah font selesai dimuat agar tidak memakai font cadangan
+      ensureCaptionFont(captionFontDef()).then(() => redrawEditCanvas());
+    },
+  ));
 
   input.insertAdjacentElement('afterend', bar);
   syncCaptionUI();
 }
-setupCaptionControls();
+safeSetup(setupCaptionControls);
+
+// ================= STIKER LUCU =================
+// Tiga paket: "Imut" (digambar lewat kode, warna utamanya bisa diganti), "Emoji", dan "Ikon" (bawaan).
+// Setiap stiker bisa diatur ukuran dan putarannya.
+const STICKER_INK = '#4a3b3b';
+
+function uCircle(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+}
+
+function uArcPath(ctx, x, y, r) {
+  ctx.moveTo(x + r, y);
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+}
+
+// Isi bentuk dengan warna, dengan garis tepi putih tebal ala stiker
+function uOutlined(ctx, parts, fill, lw = 0.16) {
+  const list = Array.isArray(parts) ? parts : [parts];
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = '#ffffff';
+  list.forEach((p) => {
+    p();
+    ctx.stroke();
+  });
+  ctx.fillStyle = fill;
+  list.forEach((p) => {
+    p();
+    ctx.fill();
+  });
+}
+
+function uEyes(ctx, y, spread, size = 0.07) {
+  ctx.fillStyle = STICKER_INK;
+  uCircle(ctx, -spread, y, size);
+  ctx.fill();
+  uCircle(ctx, spread, y, size);
+  ctx.fill();
+}
+
+function uSmile(ctx, y, width) {
+  ctx.strokeStyle = STICKER_INK;
+  ctx.lineWidth = 0.05;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(0, y, width, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.stroke();
+}
+
+function uFace(ctx, y, spread, size = 0.07) {
+  uEyes(ctx, y, spread, size);
+  uSmile(ctx, y + 0.02, spread * 0.55);
+}
+
+function uCheeks(ctx, y, spread) {
+  ctx.fillStyle = 'rgba(255,128,150,0.5)';
+  uCircle(ctx, -spread, y, 0.09);
+  ctx.fill();
+  uCircle(ctx, spread, y, 0.09);
+  ctx.fill();
+}
+
+// Semua bentuk digambar dalam kotak satuan [-1, 1]; draw(ctx, warnaUtama)
+const STICKER_SHAPES = {
+  heart: {
+    label: 'Hati', color: '#f4a6b8',
+    draw(ctx, c) {
+      uOutlined(ctx, () => pathHeart(ctx, 0, 0.05, 1.8), c);
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath();
+      ctx.ellipse(-0.38, -0.28, 0.14, 0.08, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+      uFace(ctx, 0.08, 0.2);
+      uCheeks(ctx, 0.2, 0.36);
+    },
+  },
+  star: {
+    label: 'Bintang', color: '#f7d774',
+    draw(ctx, c) {
+      uOutlined(ctx, () => pathStar(ctx, 0, 0.05, 0.95, 5, 0.5), c);
+      uFace(ctx, 0.08, 0.18);
+      uCheeks(ctx, 0.2, 0.32);
+    },
+  },
+  flower: {
+    label: 'Bunga', color: '#f4a6b8',
+    draw(ctx, c) {
+      const petals = () => {
+        ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+          const a = (i * 2 * Math.PI) / 5 - Math.PI / 2;
+          uArcPath(ctx, Math.cos(a) * 0.52, Math.sin(a) * 0.52, 0.4);
+        }
+      };
+      uOutlined(ctx, petals, c);
+      ctx.fillStyle = '#f7d774';
+      uCircle(ctx, 0, 0, 0.3);
+      ctx.fill();
+      uFace(ctx, -0.01, 0.1, 0.045);
+    },
+  },
+  cloud: {
+    label: 'Awan', color: '#cfe3f5',
+    draw(ctx, c) {
+      const body = () => {
+        ctx.beginPath();
+        uArcPath(ctx, -0.5, 0.2, 0.38);
+        uArcPath(ctx, 0.5, 0.2, 0.38);
+        uArcPath(ctx, -0.05, -0.1, 0.5);
+        ctx.rect(-0.5, 0.2, 1, 0.38);
+      };
+      uOutlined(ctx, body, c);
+      uFace(ctx, 0.15, 0.2);
+      uCheeks(ctx, 0.28, 0.38);
+    },
+  },
+  cat: {
+    label: 'Kucing', color: '#f6d6b8',
+    draw(ctx, c) {
+      const head = () => uCircle(ctx, 0, 0.12, 0.72);
+      const earL = () => {
+        ctx.beginPath();
+        ctx.moveTo(-0.72, -0.05);
+        ctx.lineTo(-0.62, -0.9);
+        ctx.lineTo(-0.1, -0.5);
+        ctx.closePath();
+      };
+      const earR = () => {
+        ctx.beginPath();
+        ctx.moveTo(0.72, -0.05);
+        ctx.lineTo(0.62, -0.9);
+        ctx.lineTo(0.1, -0.5);
+        ctx.closePath();
+      };
+      uOutlined(ctx, [earL, earR, head], c);
+      ctx.fillStyle = '#f4a6b8';
+      ctx.beginPath();
+      ctx.moveTo(-0.58, -0.2);
+      ctx.lineTo(-0.55, -0.7);
+      ctx.lineTo(-0.28, -0.45);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0.58, -0.2);
+      ctx.lineTo(0.55, -0.7);
+      ctx.lineTo(0.28, -0.45);
+      ctx.closePath();
+      ctx.fill();
+      uEyes(ctx, 0.1, 0.28);
+      ctx.fillStyle = '#f08aa0';
+      ctx.beginPath();
+      ctx.moveTo(-0.07, 0.24);
+      ctx.lineTo(0.07, 0.24);
+      ctx.lineTo(0, 0.32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = STICKER_INK;
+      ctx.lineWidth = 0.04;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(-0.06, 0.34, 0.06, 0, Math.PI);
+      ctx.arc(0.06, 0.34, 0.06, 0, Math.PI);
+      ctx.stroke();
+      ctx.lineWidth = 0.03;
+      ctx.beginPath();
+      ctx.moveTo(-0.45, 0.26);
+      ctx.lineTo(-0.88, 0.2);
+      ctx.moveTo(-0.45, 0.34);
+      ctx.lineTo(-0.86, 0.4);
+      ctx.moveTo(0.45, 0.26);
+      ctx.lineTo(0.88, 0.2);
+      ctx.moveTo(0.45, 0.34);
+      ctx.lineTo(0.86, 0.4);
+      ctx.stroke();
+      uCheeks(ctx, 0.34, 0.5);
+    },
+  },
+  bear: {
+    label: 'Beruang', color: '#e8c3a0',
+    draw(ctx, c) {
+      const head = () => uCircle(ctx, 0, 0.1, 0.72);
+      const earL = () => uCircle(ctx, -0.55, -0.5, 0.28);
+      const earR = () => uCircle(ctx, 0.55, -0.5, 0.28);
+      uOutlined(ctx, [earL, earR, head], c);
+      const light = mixHex(c, '#ffffff', 0.55);
+      ctx.fillStyle = light;
+      uCircle(ctx, -0.55, -0.5, 0.14);
+      ctx.fill();
+      uCircle(ctx, 0.55, -0.5, 0.14);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0, 0.3, 0.3, 0.22, 0, 0, Math.PI * 2);
+      ctx.fill();
+      uEyes(ctx, 0.02, 0.28);
+      ctx.fillStyle = STICKER_INK;
+      ctx.beginPath();
+      ctx.ellipse(0, 0.22, 0.08, 0.055, 0, 0, Math.PI * 2);
+      ctx.fill();
+      uSmile(ctx, 0.28, 0.1);
+      uCheeks(ctx, 0.22, 0.5);
+    },
+  },
+  bunny: {
+    label: 'Kelinci', color: '#f3dfe8',
+    draw(ctx, c) {
+      const earL = () => {
+        ctx.beginPath();
+        ctx.ellipse(-0.3, -0.55, 0.2, 0.5, -0.12, 0, Math.PI * 2);
+      };
+      const earR = () => {
+        ctx.beginPath();
+        ctx.ellipse(0.3, -0.55, 0.2, 0.5, 0.12, 0, Math.PI * 2);
+      };
+      const head = () => uCircle(ctx, 0, 0.35, 0.6);
+      uOutlined(ctx, [earL, earR, head], c);
+      ctx.fillStyle = '#f4b8c8';
+      ctx.beginPath();
+      ctx.ellipse(-0.3, -0.55, 0.09, 0.35, -0.12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0.3, -0.55, 0.09, 0.35, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      uFace(ctx, 0.32, 0.22);
+      uCheeks(ctx, 0.46, 0.36);
+    },
+  },
+  strawberry: {
+    label: 'Stroberi', color: '#f0707e',
+    draw(ctx, c) {
+      const body = () => {
+        ctx.beginPath();
+        ctx.moveTo(0, 0.95);
+        ctx.bezierCurveTo(-0.95, 0.4, -0.85, -0.55, 0, -0.5);
+        ctx.bezierCurveTo(0.85, -0.55, 0.95, 0.4, 0, 0.95);
+        ctx.closePath();
+      };
+      uOutlined(ctx, body, c);
+      ctx.fillStyle = '#7bc67b';
+      pathStar(ctx, 0, -0.52, 0.42, 5, 0.45);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,230,200,0.85)';
+      [[-0.35, -0.05], [0.3, -0.1], [0, 0.1], [-0.2, 0.4], [0.25, 0.38], [0, 0.7]].forEach(([x, y]) => {
+        ctx.beginPath();
+        ctx.ellipse(x, y, 0.05, 0.075, 0, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    },
+  },
+  cherry: {
+    label: 'Ceri', color: '#e94b64',
+    draw(ctx, c) {
+      ctx.strokeStyle = '#5aa469';
+      ctx.lineWidth = 0.07;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.38, 0.1);
+      ctx.quadraticCurveTo(-0.2, -0.5, 0.1, -0.8);
+      ctx.moveTo(0.42, 0.15);
+      ctx.quadraticCurveTo(0.3, -0.5, 0.1, -0.8);
+      ctx.stroke();
+      uOutlined(ctx, [() => uCircle(ctx, -0.38, 0.45, 0.4), () => uCircle(ctx, 0.42, 0.5, 0.4)], c);
+      ctx.fillStyle = '#7bc67b';
+      ctx.beginPath();
+      ctx.ellipse(0.35, -0.78, 0.28, 0.12, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.beginPath();
+      ctx.ellipse(-0.5, 0.35, 0.09, 0.06, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0.3, 0.4, 0.09, 0.06, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  bow: {
+    label: 'Pita', color: '#f4a6b8',
+    draw(ctx, c) {
+      const dark = mixHex(c, '#000000', 0.15);
+      const tailL = () => {
+        ctx.beginPath();
+        ctx.moveTo(-0.1, 0.1);
+        ctx.lineTo(-0.45, 0.85);
+        ctx.lineTo(-0.2, 0.75);
+        ctx.lineTo(0, 0.25);
+        ctx.closePath();
+      };
+      const tailR = () => {
+        ctx.beginPath();
+        ctx.moveTo(0.1, 0.1);
+        ctx.lineTo(0.45, 0.85);
+        ctx.lineTo(0.2, 0.75);
+        ctx.lineTo(0, 0.25);
+        ctx.closePath();
+      };
+      const loopL = () => {
+        ctx.beginPath();
+        ctx.ellipse(-0.5, 0, 0.5, 0.34, -0.3, 0, Math.PI * 2);
+      };
+      const loopR = () => {
+        ctx.beginPath();
+        ctx.ellipse(0.5, 0, 0.5, 0.34, 0.3, 0, Math.PI * 2);
+      };
+      uOutlined(ctx, [tailL, tailR, loopL, loopR], c);
+      ctx.fillStyle = dark;
+      ctx.beginPath();
+      ctx.ellipse(-0.48, 0.02, 0.26, 0.14, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(0.48, 0.02, 0.26, 0.14, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      uCircle(ctx, 0, 0.02, 0.2);
+      ctx.fill();
+    },
+  },
+  sparkle: {
+    label: 'Kilau', color: '#f7d774',
+    draw(ctx, c) {
+      uOutlined(ctx, () => pathStar(ctx, 0, 0, 0.95, 4, 0.28), c);
+      uOutlined(ctx, () => pathStar(ctx, 0.68, -0.62, 0.28, 4, 0.3), c);
+      uOutlined(ctx, () => pathStar(ctx, -0.7, 0.65, 0.22, 4, 0.3), c);
+    },
+  },
+  smiley: {
+    label: 'Senyum', color: '#f7d774',
+    draw(ctx, c) {
+      uOutlined(ctx, () => uCircle(ctx, 0, 0, 0.85), c);
+      uFace(ctx, -0.05, 0.28, 0.08);
+      uCheeks(ctx, 0.2, 0.5);
+    },
+  },
+};
+const STICKER_SHAPE_ORDER = [
+  'heart', 'star', 'flower', 'cloud', 'cat', 'bear',
+  'bunny', 'strawberry', 'cherry', 'bow', 'sparkle', 'smiley',
+];
+const STICKER_EMOJIS = [
+  '🐱', '🐶', '🐻', '🐰', '🦊', '🐼',
+  '🍓', '🍒', '🍰', '🍩', '🧸', '🎀',
+  '🌸', '🌷', '✨', '💖', '⭐', '🌈',
+  '☁️', '🦋', '🌻', '🍀', '🎵', '📷',
+];
+
+// ---- Stiker bertema scrapbook ----
+const SCRAPBOOK_SHAPES = {
+  polaroid: {
+    label: 'Polaroid', color: '#bcd9ee',
+    draw(ctx, c) {
+      const card = () => {
+        ctx.beginPath();
+        ctx.rect(-0.78, -0.92, 1.56, 1.84);
+      };
+      uOutlined(ctx, card, '#fffdf8');
+      ctx.strokeStyle = 'rgba(0,0,0,0.14)';
+      ctx.lineWidth = 0.03;
+      card();
+      ctx.stroke();
+      ctx.fillStyle = c;
+      ctx.beginPath();
+      ctx.rect(-0.62, -0.76, 1.24, 1.22);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      uCircle(ctx, 0.3, -0.35, 0.16);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-0.62, 0.46);
+      ctx.lineTo(-0.2, -0.05);
+      ctx.lineTo(0.12, 0.3);
+      ctx.lineTo(0.3, 0.12);
+      ctx.lineTo(0.62, 0.46);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = STICKER_INK;
+      ctx.lineWidth = 0.04;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.42, 0.7);
+      ctx.quadraticCurveTo(-0.2, 0.6, 0, 0.7);
+      ctx.quadraticCurveTo(0.2, 0.8, 0.42, 0.68);
+      ctx.stroke();
+    },
+  },
+  stamp: {
+    label: 'Stamp', color: '#f4a6b8',
+    draw(ctx, c) {
+      uOutlined(ctx, () => {
+        ctx.beginPath();
+        ctx.rect(-0.75, -0.9, 1.5, 1.8);
+      }, '#fffdf8');
+      ctx.fillStyle = 'rgba(0,0,0,0.12)';
+      for (let i = -3; i <= 3; i++) {
+        uCircle(ctx, i * 0.22, -0.9, 0.06);
+        ctx.fill();
+        uCircle(ctx, i * 0.22, 0.9, 0.06);
+        ctx.fill();
+      }
+      for (let j = -4; j <= 4; j++) {
+        uCircle(ctx, -0.75, j * 0.2, 0.06);
+        ctx.fill();
+        uCircle(ctx, 0.75, j * 0.2, 0.06);
+        ctx.fill();
+      }
+      ctx.fillStyle = c;
+      ctx.beginPath();
+      ctx.rect(-0.55, -0.7, 1.1, 1.4);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      pathHeart(ctx, 0, -0.05, 0.9);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 0.05;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.35, 0.5);
+      ctx.lineTo(0.35, 0.5);
+      ctx.stroke();
+    },
+  },
+  ticket: {
+    label: 'Ticket', color: '#f7d774',
+    draw(ctx, c) {
+      uOutlined(ctx, () => {
+        ctx.beginPath();
+        ctx.rect(-0.9, -0.5, 1.8, 1.0);
+      }, c);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-0.9, 0, 0.14, -Math.PI / 2, Math.PI / 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0.9, 0, 0.14, Math.PI / 2, Math.PI * 1.5);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.lineWidth = 0.035;
+      ctx.setLineDash([0.07, 0.07]);
+      ctx.beginPath();
+      ctx.moveTo(0.4, -0.42);
+      ctx.lineTo(0.4, 0.42);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      pathStar(ctx, -0.45, 0, 0.26, 5, 0.5);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(-0.1, -0.18, 0.4, 0.07);
+      ctx.fillRect(-0.1, 0, 0.34, 0.07);
+      ctx.fillRect(-0.1, 0.18, 0.22, 0.07);
+    },
+  },
+  camera: {
+    label: 'Camera', color: '#8fb8d8',
+    draw(ctx, c) {
+      const body = () => {
+        ctx.beginPath();
+        ctx.rect(-0.9, -0.4, 1.8, 1.1);
+      };
+      const hump = () => {
+        ctx.beginPath();
+        ctx.rect(-0.35, -0.68, 0.7, 0.3);
+      };
+      uOutlined(ctx, [hump, body], c);
+      ctx.fillStyle = mixHex(c, '#ffffff', 0.5);
+      ctx.fillRect(-0.9, -0.4, 1.8, 0.22);
+      ctx.fillStyle = '#fffdf8';
+      uCircle(ctx, 0, 0.15, 0.42);
+      ctx.fill();
+      ctx.fillStyle = '#3d4a55';
+      uCircle(ctx, 0, 0.15, 0.3);
+      ctx.fill();
+      ctx.fillStyle = '#6f8ea8';
+      uCircle(ctx, 0, 0.15, 0.18);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      uCircle(ctx, -0.08, 0.07, 0.06);
+      ctx.fill();
+      ctx.fillStyle = '#f4a6b8';
+      ctx.fillRect(0.55, -0.3, 0.22, 0.12);
+    },
+  },
+  envelope: {
+    label: 'Letter', color: '#f7e6d0',
+    draw(ctx, c) {
+      uOutlined(ctx, () => {
+        ctx.beginPath();
+        ctx.rect(-0.92, -0.6, 1.84, 1.2);
+      }, c);
+      ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+      ctx.lineWidth = 0.04;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.92, -0.6);
+      ctx.lineTo(0, 0.1);
+      ctx.lineTo(0.92, -0.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-0.92, 0.6);
+      ctx.lineTo(-0.2, 0);
+      ctx.moveTo(0.92, 0.6);
+      ctx.lineTo(0.2, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#e94b64';
+      pathHeart(ctx, 0, 0.1, 0.42);
+      ctx.fill();
+    },
+  },
+  pencil: {
+    label: 'Pencil', color: '#f7d774',
+    draw(ctx, c) {
+      ctx.rotate(-Math.PI / 4);
+      const body = () => {
+        ctx.beginPath();
+        ctx.rect(-0.75, -0.17, 1.35, 0.34);
+      };
+      const tip = () => {
+        ctx.beginPath();
+        ctx.moveTo(0.6, -0.17);
+        ctx.lineTo(0.98, 0);
+        ctx.lineTo(0.6, 0.17);
+        ctx.closePath();
+      };
+      const eraser = () => {
+        ctx.beginPath();
+        ctx.rect(-0.98, -0.17, 0.23, 0.34);
+      };
+      uOutlined(ctx, [body, tip, eraser], c, 0.12);
+      ctx.fillStyle = '#f4a6b8';
+      eraser();
+      ctx.fill();
+      ctx.fillStyle = '#c7ccd1';
+      ctx.fillRect(-0.78, -0.17, 0.06, 0.34);
+      ctx.fillStyle = '#f3d7b3';
+      tip();
+      ctx.fill();
+      ctx.fillStyle = STICKER_INK;
+      ctx.beginPath();
+      ctx.moveTo(0.86, -0.05);
+      ctx.lineTo(0.98, 0);
+      ctx.lineTo(0.86, 0.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillRect(-0.7, -0.12, 1.3, 0.06);
+    },
+  },
+  tag: {
+    label: 'Tag', color: '#c9a77c',
+    draw(ctx, c) {
+      uOutlined(ctx, () => {
+        ctx.beginPath();
+        ctx.moveTo(-0.5, -0.62);
+        ctx.lineTo(0.5, -0.62);
+        ctx.lineTo(0.72, -0.35);
+        ctx.lineTo(0.72, 0.9);
+        ctx.lineTo(-0.72, 0.9);
+        ctx.lineTo(-0.72, -0.35);
+        ctx.closePath();
+      }, c);
+      ctx.fillStyle = '#fffdf8';
+      uCircle(ctx, 0, -0.38, 0.11);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.lineWidth = 0.03;
+      uCircle(ctx, 0, -0.38, 0.11);
+      ctx.stroke();
+      ctx.strokeStyle = '#e0533d';
+      ctx.lineWidth = 0.06;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, -0.38);
+      ctx.bezierCurveTo(-0.1, -1.1, 0.8, -1.1, 0.55, -0.62);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.fillRect(-0.45, 0, 0.9, 0.07);
+      ctx.fillRect(-0.45, 0.2, 0.65, 0.07);
+      ctx.fillStyle = '#e94b64';
+      pathHeart(ctx, 0, 0.58, 0.3);
+      ctx.fill();
+    },
+  },
+  washi: {
+    label: 'Washi', color: '#f4a6b8',
+    draw(ctx, c) {
+      ctx.rotate(-0.35);
+      uOutlined(ctx, () => {
+        ctx.beginPath();
+        ctx.moveTo(-0.95, -0.3);
+        ctx.lineTo(0.95, -0.3);
+        for (let i = 0; i < 4; i++) ctx.lineTo(0.95 + (i % 2 ? 0 : 0.08), -0.3 + (i + 1) * 0.15);
+        ctx.lineTo(-0.95, 0.3);
+        for (let i = 0; i < 4; i++) ctx.lineTo(-0.95 - (i % 2 ? 0 : 0.08), 0.3 - (i + 1) * 0.15);
+        ctx.closePath();
+      }, c, 0.12);
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      for (let x = -0.85; x < 0.9; x += 0.28) ctx.fillRect(x, -0.3, 0.1, 0.6);
+    },
+  },
+  note: {
+    label: 'Note', color: '#f7e27a',
+    draw(ctx, c) {
+      uOutlined(ctx, () => {
+        ctx.beginPath();
+        ctx.moveTo(-0.8, -0.8);
+        ctx.lineTo(0.8, -0.8);
+        ctx.lineTo(0.8, 0.4);
+        ctx.lineTo(0.4, 0.8);
+        ctx.lineTo(-0.8, 0.8);
+        ctx.closePath();
+      }, c);
+      ctx.fillStyle = mixHex(c, '#000000', 0.12);
+      ctx.beginPath();
+      ctx.moveTo(0.8, 0.4);
+      ctx.lineTo(0.4, 0.4);
+      ctx.lineTo(0.4, 0.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillRect(-0.8, -0.8, 1.6, 0.2);
+      ctx.strokeStyle = 'rgba(74,59,59,0.55)';
+      ctx.lineWidth = 0.045;
+      ctx.lineCap = 'round';
+      for (let k = 0; k < 3; k++) {
+        const y = -0.3 + k * 0.3;
+        ctx.beginPath();
+        ctx.moveTo(-0.5, y);
+        ctx.quadraticCurveTo(-0.3, y - 0.1, -0.1, y);
+        ctx.quadraticCurveTo(0.1, y + 0.1, k === 2 ? 0.1 : 0.4, y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#e94b64';
+      pathHeart(ctx, 0.45, -0.05, 0.28);
+      ctx.fill();
+    },
+  },
+  film: {
+    label: 'Film', color: '#f4a6b8',
+    draw(ctx, c) {
+      uOutlined(ctx, () => {
+        ctx.beginPath();
+        ctx.rect(-0.55, -0.95, 1.1, 1.9);
+      }, '#3b3b3b');
+      ctx.fillStyle = '#ffffff';
+      for (let i = 0; i < 6; i++) {
+        ctx.fillRect(-0.5, -0.85 + i * 0.31, 0.1, 0.16);
+        ctx.fillRect(0.4, -0.85 + i * 0.31, 0.1, 0.16);
+      }
+      [c, mixHex(c, '#ffffff', 0.35), mixHex(c, '#000000', 0.1)].forEach((col, i) => {
+        ctx.fillStyle = col;
+        ctx.fillRect(-0.3, -0.85 + i * 0.58, 0.6, 0.5);
+      });
+    },
+  },
+  leaf: {
+    label: 'Leaves', color: '#7bc67b',
+    draw(ctx, c) {
+      ctx.rotate(-0.6);
+      ctx.strokeStyle = mixHex(c, '#000000', 0.35);
+      ctx.lineWidth = 0.06;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.9, 0.1);
+      ctx.quadraticCurveTo(0, -0.12, 0.9, 0);
+      ctx.stroke();
+      const light = mixHex(c, '#ffffff', 0.25);
+      const leaf = (px, py, a, L, W, col) => {
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(a);
+        uOutlined(ctx, () => {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.quadraticCurveTo(L / 2, -W, L, 0);
+          ctx.quadraticCurveTo(L / 2, W, 0, 0);
+          ctx.closePath();
+        }, col, 0.08);
+        ctx.restore();
+      };
+      leaf(-0.5, 0.04, -0.9, 0.55, 0.28, c);
+      leaf(-0.5, 0.04, 0.9, 0.55, 0.28, light);
+      leaf(0, -0.04, -0.9, 0.6, 0.3, light);
+      leaf(0, -0.04, 0.9, 0.6, 0.3, c);
+      leaf(0.5, -0.02, -0.8, 0.5, 0.26, c);
+      leaf(0.5, -0.02, 0.8, 0.5, 0.26, light);
+      leaf(0.85, -0.02, 0, 0.4, 0.22, c);
+    },
+  },
+  button: {
+    label: 'Button', color: '#f4a6b8',
+    draw(ctx, c) {
+      uOutlined(ctx, () => uCircle(ctx, 0, 0, 0.85), c);
+      ctx.strokeStyle = mixHex(c, '#000000', 0.18);
+      ctx.lineWidth = 0.06;
+      uCircle(ctx, 0, 0, 0.62);
+      ctx.stroke();
+      ctx.fillStyle = mixHex(c, '#000000', 0.45);
+      [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]].forEach(([x, y]) => {
+        uCircle(ctx, x, y, 0.07);
+        ctx.fill();
+      });
+      ctx.strokeStyle = '#fff8e7';
+      ctx.lineWidth = 0.05;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.2, -0.2);
+      ctx.lineTo(0.2, 0.2);
+      ctx.moveTo(0.2, -0.2);
+      ctx.lineTo(-0.2, 0.2);
+      ctx.stroke();
+    },
+  },
+};
+Object.assign(STICKER_SHAPES, SCRAPBOOK_SHAPES);
+const STICKER_SCRAP_ORDER = [
+  'polaroid', 'stamp', 'ticket', 'camera', 'envelope', 'pencil',
+  'tag', 'washi', 'note', 'film', 'leaf', 'button',
+];
+
+// ---- Paket "Craft": perlengkapan scrapbook (dulu hiasan bingkai tetap, kini bisa digeser sesuka hati) ----
+const CRAFT_SHAPES = {
+  clip: {
+    label: 'Paper Clip', color: '#8f949c',
+    draw(ctx, c) {
+      ctx.rotate(-0.5);
+      ctx.scale(0.034, 0.034);
+      ctx.translate(0, -4);
+      const clipPath = () => {
+        ctx.beginPath();
+        ctx.moveTo(4, -8);
+        ctx.lineTo(4, 14);
+        ctx.arc(0, 14, 4, 0, Math.PI);
+        ctx.lineTo(-4, -14);
+        ctx.arc(2, -14, 6, Math.PI, 0);
+        ctx.lineTo(8, 20);
+        ctx.arc(0, 20, 8, 0, Math.PI);
+        ctx.lineTo(-8, -10);
+      };
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 8;
+      clipPath();
+      ctx.stroke();
+      ctx.strokeStyle = c;
+      ctx.lineWidth = 3.4;
+      clipPath();
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 1;
+      clipPath();
+      ctx.stroke();
+    },
+  },
+  pin: {
+    label: 'Pushpin', color: '#e0533d',
+    draw(ctx, c) {
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.beginPath();
+      ctx.ellipse(0.12, 0.62, 0.5, 0.18, 0, 0, Math.PI * 2);
+      ctx.fill();
+      uOutlined(ctx, () => uCircle(ctx, 0, -0.1, 0.62), c, 0.12);
+      ctx.fillStyle = mixHex(c, '#000000', 0.18);
+      uCircle(ctx, 0, -0.1, 0.36);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.beginPath();
+      ctx.ellipse(-0.25, -0.34, 0.14, 0.08, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  peg: {
+    label: 'Clothespin', color: '#d9a86c',
+    draw(ctx, c) {
+      ctx.rotate(0.55);
+      // Badan dengan dua rahang di bawah dan celah di tengah
+      const body = () => {
+        ctx.beginPath();
+        ctx.moveTo(-0.34, -0.95);
+        ctx.lineTo(0.34, -0.95);
+        ctx.lineTo(0.34, -0.1);
+        ctx.lineTo(0.3, 0.95);
+        ctx.lineTo(0.06, 0.95);
+        ctx.lineTo(0.04, 0.12);
+        ctx.lineTo(-0.04, 0.12);
+        ctx.lineTo(-0.06, 0.95);
+        ctx.lineTo(-0.3, 0.95);
+        ctx.lineTo(-0.34, -0.1);
+        ctx.closePath();
+      };
+      uOutlined(ctx, body, c, 0.12);
+      ctx.strokeStyle = 'rgba(80,50,20,0.28)';
+      ctx.lineWidth = 0.035;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.2, -0.8);
+      ctx.lineTo(-0.2, -0.3);
+      ctx.moveTo(0.2, -0.8);
+      ctx.lineTo(0.2, -0.3);
+      ctx.moveTo(-0.2, 0.3);
+      ctx.lineTo(-0.2, 0.8);
+      ctx.moveTo(0.2, 0.3);
+      ctx.lineTo(0.2, 0.8);
+      ctx.stroke();
+      // Pegas logam
+      ctx.fillStyle = '#c7ccd1';
+      uCircle(ctx, 0, -0.12, 0.2);
+      ctx.fill();
+      ctx.strokeStyle = '#8f949c';
+      ctx.lineWidth = 0.05;
+      uCircle(ctx, 0, -0.12, 0.2);
+      ctx.stroke();
+      uCircle(ctx, 0, -0.12, 0.08);
+      ctx.stroke();
+    },
+  },
+  postmark: {
+    label: 'Postmark', color: '#5a4a4a',
+    draw(ctx, c) {
+      ctx.rotate(-0.2);
+      ctx.globalAlpha = 0.8;
+      ctx.strokeStyle = c;
+      ctx.fillStyle = c;
+      ctx.lineWidth = 0.06;
+      uCircle(ctx, -0.3, 0, 0.62);
+      ctx.stroke();
+      uCircle(ctx, -0.3, 0, 0.5);
+      ctx.stroke();
+      ctx.save();
+      ctx.translate(-0.3, 0);
+      ctx.scale(0.02, 0.02);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = "700 17px 'Courier Prime', monospace";
+      ctx.fillText(String(new Date().getFullYear()), 0, 0);
+      ctx.restore();
+      ctx.lineCap = 'round';
+      for (let k = 0; k < 3; k++) {
+        const y = -0.22 + k * 0.22;
+        ctx.beginPath();
+        ctx.moveTo(0.42, y);
+        for (let j = 0; j < 3; j++) ctx.quadraticCurveTo(0.42 + j * 0.2 + 0.1, y + (j % 2 ? 0.06 : -0.06), 0.42 + (j + 1) * 0.2, y);
+        ctx.stroke();
+      }
+    },
+  },
+  tape: {
+    label: 'Clear Tape', color: '#fff3c4',
+    draw(ctx, c) {
+      ctx.rotate(-0.3);
+      const strip = () => {
+        ctx.beginPath();
+        ctx.moveTo(-0.95, -0.3);
+        ctx.lineTo(0.95, -0.3);
+        for (let i = 0; i < 4; i++) ctx.lineTo(0.95 + (i % 2 ? 0 : 0.06), -0.3 + (i + 1) * 0.15);
+        ctx.lineTo(-0.95, 0.3);
+        for (let i = 0; i < 4; i++) ctx.lineTo(-0.95 - (i % 2 ? 0 : 0.06), 0.3 - (i + 1) * 0.15);
+        ctx.closePath();
+      };
+      ctx.globalAlpha = 0.72;
+      ctx.fillStyle = c;
+      strip();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.lineWidth = 0.03;
+      strip();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.fillRect(-0.85, -0.2, 1.7, 0.07);
+    },
+  },
+  brad: {
+    label: 'Brad', color: '#d9b45a',
+    draw(ctx, c) {
+      uOutlined(ctx, () => uCircle(ctx, 0, 0, 0.62), c, 0.12);
+      ctx.strokeStyle = mixHex(c, '#000000', 0.25);
+      ctx.lineWidth = 0.05;
+      uCircle(ctx, 0, 0, 0.46);
+      ctx.stroke();
+      ctx.fillStyle = mixHex(c, '#ffffff', 0.45);
+      uCircle(ctx, 0, 0, 0.3);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.beginPath();
+      ctx.ellipse(-0.14, -0.16, 0.1, 0.06, -0.6, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  staples: {
+    label: 'Staples', color: '#aab1ba',
+    draw(ctx, c) {
+      const staple = (x, y, ang) => {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(ang);
+        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+        ctx.fillRect(-0.52, 0.02, 1.04, 0.14);
+        ctx.fillStyle = c;
+        ctx.fillRect(-0.55, -0.1, 1.1, 0.14);
+        ctx.fillStyle = mixHex(c, '#000000', 0.2);
+        ctx.fillRect(-0.55, -0.1, 0.12, 0.14);
+        ctx.fillRect(0.43, -0.1, 0.12, 0.14);
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.fillRect(-0.4, -0.08, 0.8, 0.04);
+        ctx.restore();
+      };
+      staple(0, -0.35, -0.15);
+      staple(0.05, 0.3, 0.1);
+    },
+  },
+  felt: {
+    label: 'Felt Heart', color: '#e94b64',
+    draw(ctx, c) {
+      uOutlined(ctx, () => pathHeart(ctx, 0, 0.05, 1.8), c);
+      ctx.strokeStyle = '#fff8e7';
+      ctx.lineWidth = 0.05;
+      ctx.lineCap = 'round';
+      ctx.setLineDash([0.12, 0.1]);
+      pathHeart(ctx, 0, 0.07, 1.4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    },
+  },
+};
+Object.assign(STICKER_SHAPES, CRAFT_SHAPES);
+const STICKER_CRAFT_ORDER = ['clip', 'pin', 'peg', 'postmark', 'tape', 'brad', 'staples', 'felt'];
+
+// Menggambar satu stiker (semua jenis). Stiker digambar dulu ke kanvas sementara lalu ditempel dengan
+// satu bayangan lembut, supaya semua stiker punya arah cahaya yang sama dengan hiasan bingkai.
+let stickerBuffer = null;
+
+function paintStickerBody(ctx, s) {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (s.kind === 'shape') {
+    const def = STICKER_SHAPES[s.id];
+    if (def) {
+      ctx.scale(s.size / 2, s.size / 2);
+      def.draw(ctx, s.color || s.baseColor || def.color);
+    }
+  } else if (s.kind === 'emoji') {
+    ctx.font = `${Math.round(s.size * 0.9)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+    ctx.fillStyle = '#000000';
+    ctx.fillText(s.emoji, 0, 0);
+  } else {
+    // Ikon Material (stiker bawaan)
+    ctx.font = `${s.size}px "Material Symbols Outlined"`;
+    ctx.fillStyle = s.color || s.baseColor || '#7b5455';
+    ctx.fillText(s.emoji, 0, 0);
+  }
+}
+
+function drawSticker(ctx, s) {
+  const box = Math.ceil(s.size * 2.3) + 24;
+  if (!stickerBuffer) stickerBuffer = document.createElement('canvas');
+  stickerBuffer.width = box; // mengubah ukuran sekaligus mengosongkan kanvas sementara
+  stickerBuffer.height = box;
+  const o = stickerBuffer.getContext('2d');
+  o.save();
+  o.translate(box / 2, box / 2);
+  paintStickerBody(o, s);
+  o.restore();
+
+  ctx.save();
+  ctx.translate(s.x, s.y);
+  if (s.rot) ctx.rotate((s.rot * Math.PI) / 180);
+  ctx.shadowColor = 'rgba(40,30,20,0.3)';
+  ctx.shadowBlur = 6;
+  ctx.shadowOffsetY = 3;
+  ctx.drawImage(stickerBuffer, -box / 2, -box / 2);
+  ctx.restore();
+}
+
+function stickerSpawnPoint() {
+  const c = document.getElementById('editCanvas');
+  const w = (c && c.width) || (currentEditCanvas && currentEditCanvas.width) || 600;
+  const h = (c && c.height) || (currentEditCanvas && currentEditCanvas.height) || 800;
+  return { x: w / 2 + (Math.random() - 0.5) * 200, y: h / 2 + (Math.random() - 0.5) * 200 };
+}
+
+function addSticker(proto) {
+  if (!currentEditCanvas) return;
+  const { x, y } = stickerSpawnPoint();
+  placedStickers.push({ x, y, size: 80, rot: 0, ...proto });
+  setSelectedSticker(placedStickers.length - 1);
+}
+
+function syncStickerControls() {
+  const box = document.getElementById('stickerControls');
+  if (!box) return;
+  const s = placedStickers[selectedStickerIndex];
+  box.style.opacity = s ? '1' : '0.5';
+  box.querySelectorAll('input, button').forEach((el) => {
+    el.disabled = !s;
+  });
+  if (s) {
+    const size = box.querySelector('[data-ctl="size"]');
+    const rot = box.querySelector('[data-ctl="rot"]');
+    if (size) size.value = s.size;
+    if (rot) rot.value = s.rot || 0;
+  }
+}
+
+function deleteSelectedSticker() {
+  if (!placedStickers[selectedStickerIndex]) return;
+  placedStickers.splice(selectedStickerIndex, 1);
+  selectedStickerIndex = -1;
+  syncStickerColorUI();
+  syncStickerControls();
+  redrawEditCanvas();
+}
+
+// Di komputer: tombol Delete / Backspace menghapus stiker terpilih (kecuali sedang mengetik)
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+  if (appState !== 'edit_photo' || !placedStickers[selectedStickerIndex]) return;
+  const el = document.activeElement;
+  const typing = !!el && (
+    (el.tagName === 'INPUT' && el.type !== 'range' && el.type !== 'color') ||
+    el.tagName === 'TEXTAREA' || el.isContentEditable
+  );
+  if (typing) return;
+  e.preventDefault();
+  deleteSelectedSticker();
+});
+
+function setupStickerPacks() {
+  const iconBtn = document.querySelector('.sticker-btn');
+  const iconGrid = iconBtn && iconBtn.parentElement;
+  if (!iconGrid || document.getElementById('stickerPackTabs')) return;
+
+  const gridCss = (cols, gap) => `display:grid;grid-template-columns:repeat(${cols},1fr);gap:${gap}px;`;
+
+  // Grid stiker gambar (Scrapbook dan Cute)
+  const buildShapeGrid = (order) => {
+    const grid = document.createElement('div');
+    grid.style.cssText = gridCss(4, 10);
+    order.forEach((id) => {
+      const def = STICKER_SHAPES[id];
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.title = def.label;
+      b.className = 'pc-cell';
+      const cv = document.createElement('canvas');
+      cv.width = 64;
+      cv.height = 64;
+      cv.style.cssText = 'width:100%;height:100%;';
+      const c = cv.getContext('2d');
+      c.translate(32, 32);
+      c.scale(26, 26);
+      def.draw(c, def.color);
+      b.appendChild(cv);
+      b.addEventListener('click', () =>
+        addSticker({ kind: 'shape', id, baseColor: def.color, color: currentStickerColor || def.color }));
+      grid.appendChild(b);
+    });
+    return grid;
+  };
+  const scrapGrid = buildShapeGrid(STICKER_SCRAP_ORDER);
+  const cuteGrid = buildShapeGrid(STICKER_SHAPE_ORDER);
+  const craftGrid = buildShapeGrid(STICKER_CRAFT_ORDER);
+  scrapGrid.dataset.display = 'grid';
+  craftGrid.dataset.display = 'grid';
+  cuteGrid.dataset.display = 'grid';
+
+  // Emoji: 6 kolom agar ringkas
+  const emojiGrid = document.createElement('div');
+  emojiGrid.style.cssText = gridCss(6, 6);
+  emojiGrid.dataset.display = 'grid';
+  STICKER_EMOJIS.forEach((emoji) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pc-cell pc-emoji';
+    b.textContent = emoji;
+    b.addEventListener('click', () => addSticker({ kind: 'emoji', emoji, baseColor: null, color: null }));
+    emojiGrid.appendChild(b);
+  });
+
+  // Semua paket berada dalam satu kotak yang bisa di-scroll agar panel tidak memanjang
+  const packBox = document.createElement('div');
+  packBox.id = 'stickerPackBox';
+  packBox.style.cssText = 'max-height:236px;overflow-y:auto;padding:4px 3px;overscroll-behavior:contain;';
+
+  const tabsRow = document.createElement('div');
+  tabsRow.id = 'stickerPackTabs';
+  tabsRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;';
+
+  iconGrid.insertAdjacentElement('beforebegin', tabsRow);
+  iconGrid.insertAdjacentElement('beforebegin', packBox);
+  packBox.appendChild(scrapGrid);
+  packBox.appendChild(craftGrid);
+  packBox.appendChild(cuteGrid);
+  packBox.appendChild(emojiGrid);
+  packBox.appendChild(iconGrid); // paket Icons bawaan dipindah ke dalam kotak
+
+  const packs = { scrapbook: scrapGrid, craft: craftGrid, cute: cuteGrid, emoji: emojiGrid, icons: iconGrid };
+  const packBtns = {};
+  const showPack = (name) => {
+    Object.entries(packs).forEach(([k, el]) => {
+      // Grid buatan sendiri memakai display:grid inline, jadi jangan dikosongkan (itu yang membuat jadi 1 kolom)
+      el.style.display = k === name ? (el.dataset.display || '') : 'none';
+    });
+    Object.entries(packBtns).forEach(([k, b]) => setPillActive(b, k === name));
+    packBox.scrollTop = 0;
+  };
+  [['scrapbook', 'Scrapbook'], ['craft', 'Craft'], ['cute', 'Cute'], ['emoji', 'Emoji'], ['icons', 'Icons']].forEach(([key, label]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.className = 'pc-pill';
+    b.addEventListener('click', () => showPack(key));
+    tabsRow.appendChild(b);
+    packBtns[key] = b;
+  });
+  showPack('scrapbook');
+
+  // Ukuran, putaran, dan hapus untuk stiker yang sedang dipilih
+  const ctl = document.createElement('div');
+  ctl.id = 'stickerControls';
+  ctl.className = 'pc-block';
+  ctl.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
+  const hint = document.createElement('div');
+  hint.className = 'pc-title';
+  hint.innerHTML =
+    '<span class="material-symbols-outlined">tune</span>Selected sticker <span class="pc-hint">(tap one on the photo)</span>';
+  ctl.appendChild(hint);
+
+  const makeSlider = (labelText, key, min, max, step) => {
+    const row = document.createElement('label');
+    row.className = 'pc-slider-row';
+    const span = document.createElement('span');
+    span.textContent = labelText;
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = String(min);
+    input.max = String(max);
+    input.step = String(step);
+    input.value = key === 'size' ? '80' : '0';
+    input.dataset.ctl = key;
+    input.className = 'pc-range';
+    input.addEventListener('input', () => {
+      const s = placedStickers[selectedStickerIndex];
+      if (!s) return;
+      if (key === 'size') s.size = Number(input.value);
+      else s.rot = Number(input.value);
+      redrawEditCanvas();
+    });
+    row.appendChild(span);
+    row.appendChild(input);
+    return row;
+  };
+  ctl.appendChild(makeSlider('Size', 'size', 30, 240, 2));
+  ctl.appendChild(makeSlider('Rotate', 'rot', -180, 180, 5));
+
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.textContent = 'Delete sticker';
+  del.className = 'pc-danger';
+  del.addEventListener('click', () => {
+    if (!placedStickers[selectedStickerIndex]) return;
+    placedStickers.splice(selectedStickerIndex, 1);
+    selectedStickerIndex = -1;
+    syncStickerColorUI();
+    syncStickerControls();
+    redrawEditCanvas();
+  });
+  ctl.appendChild(del);
+
+  const colorBar = document.getElementById('stickerColorBar');
+  if (colorBar) colorBar.insertAdjacentElement('afterend', ctl);
+  else packBox.insertAdjacentElement('afterend', ctl);
+  syncStickerControls();
+}
+safeSetup(setupStickerPacks);
+
+// ================= SIMPAN SESI (refresh tetap di halaman yang sama) =================
+// Layar terakhir, pilihan di layar awal, foto galeri, dan hasil editan disimpan di sessionStorage
+// (bertahan saat refresh, hilang saat tab ditutup). Foto disimpan sebagai JPEG agar hemat tempat.
+const SESSION_STATE_KEY = 'puzzlecam.state.v1';
+const SESSION_GALLERY_KEY = 'puzzlecam.gallery.v1';
+let sessionScreen = null;
+let sessionRestoring = false;
+let sessionSaveTimer = null;
+
+function sessionRead(key) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function sessionWrite(key, value) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (_) {
+    return false; // penyimpanan penuh atau diblokir: abaikan
+  }
+}
+
+function sessionRemove(key) {
+  try {
+    sessionStorage.removeItem(key);
+  } catch (_) {
+    /* abaikan */
+  }
+}
+
+function collectEditorState() {
+  const input = document.querySelector('.typewriter-input');
+  return {
+    border: currentBorderColor,
+    style: currentFrameStyle,
+    photo: currentPhotoStyle,
+    deco: { ...frameDeco },
+    stickers: placedStickers.map((s) => ({ ...s })),
+    caption: input ? input.value : '',
+    capStyle: captionStyle,
+    capInk: captionInk,
+    capFont: captionFontId,
+  };
+}
+
+function saveSessionState() {
+  if (sessionRestoring) return;
+  const state = { v: 1, screen: sessionScreen, grid: GRID, layout: currentLayout, filter: selectedFilter };
+  if (currentEditCanvas && appState === 'edit_photo') state.editor = collectEditorState();
+  sessionWrite(SESSION_STATE_KEY, state);
+}
+
+function scheduleSessionSave() {
+  if (sessionRestoring) return;
+  clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = setTimeout(saveSessionState, 350);
+}
+
+function saveSessionGallery() {
+  if (sessionRestoring) return;
+  const urls = galleryEntries.map((e) => e.canvas.toDataURL('image/jpeg', 0.85));
+  if (!sessionWrite(SESSION_GALLERY_KEY, urls)) sessionRemove(SESSION_GALLERY_KEY);
+  scheduleSessionSave();
+}
+
+function clearSessionGallery() {
+  sessionRemove(SESSION_GALLERY_KEY);
+  scheduleSessionSave();
+}
+
+// Simpan segera saat halaman akan ditutup / di-refresh (jangan menunggu jeda)
+window.addEventListener('pagehide', () => {
+  clearTimeout(sessionSaveTimer);
+  saveSessionState();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    clearTimeout(sessionSaveTimer);
+    saveSessionState();
+  }
+});
+
+function loadCanvasFromDataUrl(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      resolve(c);
+    };
+    img.onerror = () => reject(new Error('gagal memuat foto tersimpan'));
+    img.src = url;
+  });
+}
+
+async function restoreEditor(ed) {
+  currentEditCanvas = createPhotoStripCanvas();
+  if (!currentEditCanvas) return;
+  appState = 'edit_photo';
+  const progressOverlay = document.getElementById('progressOverlay');
+  if (progressOverlay) progressOverlay.style.display = 'none';
+  const editCanvas = document.getElementById('editCanvas');
+  editCanvas.width = currentEditCanvas.width;
+  editCanvas.height = currentEditCanvas.height;
+
+  if (ed.border) {
+    currentBorderColor = ed.border;
+    document.querySelectorAll('.border-btn').forEach((b) => {
+      const on = b.getAttribute('data-border') === ed.border;
+      b.classList.toggle('border-primary', on);
+      b.classList.toggle('border-transparent', !on);
+    });
+  }
+  if (ed.style) currentFrameStyle = ed.style;
+  if (ed.photo) currentPhotoStyle = ed.photo;
+  if (ed.deco) Object.keys(frameDeco).forEach((k) => { frameDeco[k] = !!ed.deco[k]; });
+  if (Array.isArray(ed.stickers)) placedStickers = ed.stickers;
+  selectedStickerIndex = -1;
+  if (ed.capStyle) captionStyle = ed.capStyle;
+  if (ed.capInk) captionInk = ed.capInk;
+  if (ed.capFont) captionFontId = ed.capFont;
+  const input = document.querySelector('.typewriter-input');
+  if (input && typeof ed.caption === 'string') input.value = ed.caption;
+
+  renderFrameStylePreviews();
+  syncFrameStyleUI();
+  syncCaptionUI();
+  syncStickerColorUI();
+  syncStickerControls();
+  redrawEditCanvas();
+
+  // Gambar ulang setelah font (ikon stiker dan catatan) selesai dimuat
+  if (document.fonts && document.fonts.load) {
+    await Promise.all([
+      document.fonts.load('24px "Material Symbols Outlined"').catch(() => {}),
+      ensureCaptionFont(captionFontDef()),
+    ]);
+    redrawEditCanvas();
+  }
+}
+
+async function restoreSession() {
+  const state = sessionRead(SESSION_STATE_KEY);
+  if (!state || !state.screen || state.screen === 'landingPage') return;
+  sessionRestoring = true;
+  const nav = (id) => {
+    if (window.navigateToScreen) window.navigateToScreen(id, false);
+  };
+  try {
+    const urls = sessionRead(SESSION_GALLERY_KEY) || [];
+    let target = state.screen;
+    if ((target === 'printingScreen' || target === 'editPhotoScreen') && !urls.length) target = 'welcomeScreen';
+    if (target === 'printingScreen') target = 'editPhotoScreen';
+
+    // Pilihan di layar awal (memakai ulang handler tombolnya)
+    const clickIf = (sel) => {
+      const el = document.querySelector(sel);
+      if (el) el.click();
+    };
+    if (state.grid) clickIf(`.grid-btn[data-grid="${state.grid}"]`);
+    if (state.layout) clickIf(`.layout-btn[data-layout="${state.layout}"]`);
+    if (state.filter) clickIf(`.filter-btn[data-filter="${state.filter}"]`);
+
+    // Pindah layar lebih dulu agar layar awal tidak sempat terlihat lama
+    nav(target);
+
+    // Foto galeri
+    for (const url of urls) {
+      const c = await loadCanvasFromDataUrl(url);
+      galleryEntries.push({ canvas: c, time: Date.now() });
+      renderGalleryThumb(c, galleryEntries.length);
+    }
+    if (galleryEntries.length) {
+      galleryCount.textContent = `${galleryEntries.length} / ${STRIP_MAX_PHOTOS}`;
+      if (galleryEmpty) galleryEmpty.style.display = 'none';
+      updateStripDownloadAvailability();
+      if (galleryEntries.length >= STRIP_MAX_PHOTOS) showStripComplete();
+    }
+
+    if (target === 'app') {
+      appState = 'tracking';
+      if (typeof window.preloadHandLandmarker === 'function') window.preloadHandLandmarker();
+      boot(); // kamera dinyalakan lagi; izin kamera yang sudah diberikan dipakai ulang
+    } else if (target === 'editPhotoScreen') {
+      await restoreEditor(state.editor || {});
+    } else {
+      appState = 'welcome';
+      if (typeof window.preloadHandLandmarker === 'function') window.preloadHandLandmarker();
+    }
+    sessionScreen = target;
+  } catch (err) {
+    console.error('[PuzzleCam] gagal memulihkan sesi', err);
+    sessionRemove(SESSION_STATE_KEY);
+    sessionRemove(SESSION_GALLERY_KEY);
+    nav('landingPage');
+    sessionScreen = 'landingPage';
+  } finally {
+    sessionRestoring = false;
+    // Jika index.html menyembunyikan halaman awal lebih dulu (opsional), tampilkan kembali kendalinya ke navigasi
+    document.documentElement.removeAttribute('data-restoring');
+    saveSessionState();
+  }
+}
+
+// ================= TAB PANEL EDITOR =================
+// Panel editor dibagi menjadi tiga tab (Frame, Stickers, Caption) agar tidak terlalu panjang.
+// Di HP panel menjadi lembar di bawah layar (bisa diciutkan) supaya foto tetap terlihat saat mengedit.
+let editorTabsApi = null;
+
+function showEditorTab(name, expand = true) {
+  if (editorTabsApi) editorTabsApi.show(name, expand);
+}
+
+function setupEditorTabs() {
+  const aside = document.querySelector('#editPhotoScreen aside');
+  if (!aside || document.getElementById('editorHead')) return;
+  const sections = Array.from(aside.children).filter((el) => el.tagName === 'SECTION');
+  if (sections.length < 3) return;
+  const panes = { frame: sections[0], stickers: sections[1], caption: sections[2] };
+  aside.classList.add('editor-sheet');
+
+  const head = document.createElement('div');
+  head.id = 'editorHead';
+
+  const handle = document.createElement('div');
+  handle.className = 'sheet-handle';
+  handle.title = 'Collapse / expand panel';
+  head.appendChild(handle);
+
+  const bar = document.createElement('div');
+  bar.id = 'editorTabs';
+  head.appendChild(bar);
+
+  const btns = {};
+  const show = (key, expand) => {
+    Object.entries(panes).forEach(([k, el]) => {
+      el.style.display = k === key ? '' : 'none';
+    });
+    Object.entries(btns).forEach(([k, b]) => b.classList.toggle('active', k === key));
+    if (expand) aside.classList.remove('collapsed');
+  };
+
+  [['frame', 'palette', 'Frame'], ['stickers', 'emoji_emotions', 'Stickers'], ['caption', 'edit_note', 'Caption']]
+    .forEach(([key, icon, label]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'editor-tab';
+      b.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px;">${icon}</span><span>${label}</span>`;
+      b.addEventListener('click', () => show(key, true));
+      bar.appendChild(b);
+      btns[key] = b;
+    });
+
+  // Tombol simpan cepat (hanya tampil di HP, lewat CSS)
+  const quickSave = document.createElement('button');
+  quickSave.type = 'button';
+  quickSave.className = 'editor-quick-save';
+  quickSave.title = 'Save Photo';
+  quickSave.innerHTML = '<span class="material-symbols-outlined" style="font-size:20px;">download</span>';
+  quickSave.addEventListener('click', () => {
+    const saveBtn = document.getElementById('savePhotoBtn');
+    if (saveBtn) saveBtn.click();
+  });
+  bar.appendChild(quickSave);
+
+  handle.addEventListener('click', () => aside.classList.toggle('collapsed'));
+
+  aside.insertBefore(head, aside.firstChild);
+  editorTabsApi = { show };
+  show('frame', false);
+}
+safeSetup(setupEditorTabs);
+
+// ================= GAYA FOTO (PHOTO STYLE) =================
+// Foto disusun ulang di editor sesuai gaya: Flat (strip lurus), Polaroid, Tilted (cetakan miring), Rounded.
+function hexToRgba(hex, a) {
+  const { r, g, b } = hexToRgb(hex);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+// sizes: [{w, h}] ukuran tiap foto (lebar sama). Hasil: kartu, foto, dan putaran tiap cetakan
+function computeStripLayout(styleId, sizes) {
+  const targetW = sizes[0].w;
+  let M = STRIP_FILE_BORDER;
+  let gap = STRIP_FILE_GAP;
+  let pad = 0;
+  let padBottom = 0;
+  let card = false;
+  let radius = 0;
+  let rots = [];
+  switch (styleId) {
+    case 'polaroid':
+      M = 30; pad = 14; padBottom = 52; gap = 28; card = true;
+      break;
+    case 'tilted':
+      M = 36; pad = 12; padBottom = 12; gap = 36; card = true;
+      rots = [-0.038, 0.03, -0.024, 0.04];
+      break;
+    case 'rounded':
+      M = 36; pad = 6; padBottom = 6; gap = 24; card = true; radius = 16;
+      break;
+    default:
+      break;
+  }
+  const w = targetW + 2 * (M + pad);
+  let y = M;
+  const items = sizes.map((sz, i) => {
+    const cardW = sz.w + 2 * pad;
+    const cardH = pad + sz.h + padBottom;
+    const it = {
+      card: { x: M, y, w: cardW, h: cardH },
+      photo: { x: M + pad, y: y + pad, w: sz.w, h: sz.h },
+      rot: rots.length ? rots[i % rots.length] : 0,
+      cardColor: card ? '#fffdf8' : null,
+      radius,
+    };
+    y += cardH + gap;
+    return it;
+  });
+  const contentBottom = y - gap;
+  return { style: styleId, w, contentBottom, h: contentBottom + STRIP_BOTTOM_PADDING, items };
+}
+
+// Posisi foto dan kartu untuk hiasan per foto
+function layoutRects(layout) {
+  return layout.items.map((it) => ({
+    x: it.photo.x, y: it.photo.y, w: it.photo.w, h: it.photo.h,
+    cardX: it.card.x, cardY: it.card.y, cardW: it.card.w, cardH: it.card.h,
+    cx: it.card.x + it.card.w / 2, cy: it.card.y + it.card.h / 2, rot: it.rot,
+  }));
+}
+
+let stripLayoutCache = { key: '', layout: null };
+function getStripLayout(styleId) {
+  if (!galleryEntries.length) return null;
+  const targetW = galleryEntries[0].canvas.width;
+  const sizes = galleryEntries.map((e) => ({ w: targetW, h: Math.round(e.canvas.height * (targetW / e.canvas.width)) }));
+  const key = `${styleId}|${sizes.map((z) => `${z.w}x${z.h}`).join(',')}`;
+  if (stripLayoutCache.key !== key) stripLayoutCache = { key, layout: computeStripLayout(styleId, sizes) };
+  return stripLayoutCache.layout;
+}
+
+// Menggambar kartu (dengan bayangan) dan foto; paint(i, x, y, w, h) mengisi foto ke-i
+function drawStripPhotos(ctx, layout, paint) {
+  layout.items.forEach((it, i) => {
+    const cx = it.card.x + it.card.w / 2;
+    const cy = it.card.y + it.card.h / 2;
+    ctx.save();
+    if (it.rot) {
+      ctx.translate(cx, cy);
+      ctx.rotate(it.rot);
+      ctx.translate(-cx, -cy);
+    }
+    if (it.cardColor) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(60,40,30,0.32)';
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 7;
+      ctx.fillStyle = it.cardColor;
+      rectPath(ctx, it.card.x, it.card.y, it.card.w, it.card.h, it.radius ? it.radius + 5 : 0);
+      ctx.fill();
+      ctx.restore();
+    }
+    const p = it.photo;
+    ctx.save();
+    if (it.radius) {
+      rectPath(ctx, p.x, p.y, p.w, p.h, it.radius);
+      ctx.clip();
+    }
+    paint(i, p.x, p.y, p.w, p.h);
+    ctx.restore();
+    if (it.cardColor) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.lineWidth = 1;
+      rectPath(ctx, p.x, p.y, p.w, p.h, it.radius);
+      ctx.stroke();
+    }
+    ctx.restore();
+  });
+}
+
+// Pratinjau kecil tiap gaya foto (dua foto tiruan di atas warna bingkai)
+function renderPhotoStylePreviews() {
+  const bar = document.getElementById('frameStyleBar');
+  if (!bar) return;
+  const base = currentBorderColor || '#ffffff';
+  bar.querySelectorAll('canvas[data-photo]').forEach((c) => {
+    const pctx = c.getContext('2d');
+    pctx.clearRect(0, 0, c.width, c.height);
+    pctx.fillStyle = base;
+    pctx.fillRect(0, 0, c.width, c.height);
+    const layout = computeStripLayout(c.dataset.photo, [{ w: 120, h: 90 }, { w: 120, h: 90 }]);
+    const sc = Math.min(58 / layout.w, 58 / layout.contentBottom);
+    pctx.save();
+    pctx.translate((c.width - layout.w * sc) / 2, (c.height - layout.contentBottom * sc) / 2);
+    pctx.scale(sc, sc);
+    drawStripPhotos(pctx, layout, (i, x, y, w, h) => {
+      pctx.fillStyle = i % 2 ? '#bcd0e0' : '#e4c9c4';
+      pctx.fillRect(x, y, w, h);
+    });
+    pctx.restore();
+  });
+}
 
 function redrawEditCanvas() {
   if (!currentEditCanvas) return;
+  scheduleSessionSave();
   const editCanvas = document.getElementById("editCanvas");
   const eCtx = editCanvas.getContext("2d");
+  const base = currentBorderColor || "#ffffff";
+
+  // Susunan foto menurut gaya foto (Flat, Polaroid, Tilted, Rounded)
+  const layout = getStripLayout(currentPhotoStyle);
+  const baseW = layout ? layout.w : currentEditCanvas.width;
+  const baseH = layout ? layout.h : currentEditCanvas.height;
 
   // Catatan panjang ditulis ke bawah (beberapa baris): tambah tinggi kanvas bila perlu
   const captionInput = document.querySelector('.typewriter-input');
   const captionText = captionInput ? captionInput.value.trim() : '';
-  const captionLayout = captionText ? layoutCaption(eCtx, currentEditCanvas.width, captionText) : null;
-  const targetH = currentEditCanvas.height + (captionLayout ? captionLayout.extra : 0);
-  if (editCanvas.height !== targetH) editCanvas.height = targetH; // mengubah tinggi mengosongkan kanvas; digambar ulang di bawah
+  const captionLayout = captionText ? layoutCaption(eCtx, baseW, captionText) : null;
+  const targetH = baseH + (captionLayout ? captionLayout.extra : 0);
+  // Mengubah ukuran mengosongkan kanvas; semuanya digambar ulang di bawah
+  if (editCanvas.width !== baseW) editCanvas.width = baseW;
+  if (editCanvas.height !== targetH) editCanvas.height = targetH;
+  const W = editCanvas.width;
+  const H = editCanvas.height;
 
-  eCtx.clearRect(0, 0, editCanvas.width, editCanvas.height);
+  eCtx.clearRect(0, 0, W, H);
 
-  // Draw the full background frame
-  eCtx.fillStyle = currentBorderColor || "#ffffff";
-  eCtx.fillRect(0, 0, editCanvas.width, editCanvas.height);
+  // Kertas: warna dasar, motif, lalu butiran dan renda di balik foto
+  eCtx.fillStyle = base;
+  eCtx.fillRect(0, 0, W, H);
+  drawFramePattern(eCtx, W, H, base, currentFrameStyle, 1);
+  drawFrameBehind(eCtx, W, H, base, frameDeco, currentFrameStyle, 1);
 
-  // Motif bingkai (polkadot, gingham, hati, dst.) di balik foto
-  drawFramePattern(eCtx, editCanvas.width, editCanvas.height, currentBorderColor || "#ffffff", currentFrameStyle, 1);
-
-  // Draw photos and stickers
-  eCtx.drawImage(currentEditCanvas, 0, 0);
-
-  // Catatan (memory log) digambar lebih dulu agar pita tidak tertutup panel, dan stiker tetap di atasnya
-  if (captionLayout) {
-    drawCaption(eCtx, editCanvas.width, editCanvas.height, currentBorderColor || "#ffffff", captionLayout);
+  // Foto (kartu, bayangan, dan putaran sesuai gaya)
+  if (layout) {
+    drawStripPhotos(eCtx, layout, (i, x, y, w, h) => eCtx.drawImage(galleryEntries[i].canvas, x, y, w, h));
+  } else {
+    eCtx.drawImage(currentEditCanvas, 0, 0);
   }
 
-  // Hiasan di atas foto dan catatan: jahitan dan pita
-  drawFrameExtras(eCtx, editCanvas.width, editCanvas.height, currentBorderColor || "#ffffff", 1, {
-    stitch: frameStitch,
-    tape: frameTape,
-  });
+  // Catatan digambar sebelum hiasan agar pita tidak tertutup panel, dan sebelum stiker
+  if (captionLayout) {
+    drawCaption(eCtx, W, H, base, captionLayout, layout ? layout.items[0].card.x : STRIP_FILE_BORDER);
+  }
+
+  // Hiasan di atas foto dan catatan
+  drawFrameFront(eCtx, W, H, base, frameDeco, layout ? layoutRects(layout) : [], currentFrameStyle, 1);
 
   eCtx.textAlign = "center";
   eCtx.textBaseline = "middle";
   placedStickers.forEach((sticker, i) => {
-    // If it's a material icon string (e.g. "star", "favorite"), use Material Symbols font.
-    // If it's a native emoji, sans-serif is fine, but Material Symbols works well if we only use icons.
-    eCtx.font = `${sticker.size}px "Material Symbols Outlined"`;
-    // Sebelumnya stiker memakai fillStyle terakhir (warna bingkai); sekarang warna sendiri
-    eCtx.fillStyle = sticker.color || sticker.baseColor || '#7b5455';
-    eCtx.fillText(sticker.emoji, sticker.x, sticker.y);
+    drawSticker(eCtx, sticker);
 
     // Garis putus-putus penanda stiker terpilih (disembunyikan saat menyimpan)
     if (i === selectedStickerIndex) {
@@ -2529,7 +4589,31 @@ function redrawEditCanvas() {
       eCtx.restore();
     }
   });
+
+  updatePreviewTapes(base);
 }
+
+// Tampilan pratinjau: kertas terletak di meja (bukan keluar dari printer), dengan pita yang serasi dengan kertas
+function setupPreviewLook() {
+  const strip = document.getElementById('photoStrip');
+  if (!strip || !strip.parentElement) return;
+  const column = strip.parentElement;
+  const first = column.firstElementChild;
+  if (first && first !== strip) first.style.display = 'none'; // celah printer logam
+  const after = strip.nextElementSibling;
+  if (after && /attach_file/.test(after.textContent || '')) after.style.display = 'none'; // ikon klip datar
+}
+
+function updatePreviewTapes(base) {
+  const tapes = document.querySelectorAll('#photoStrip .washi-tape');
+  if (!tapes.length) return;
+  const colors = frameTapes(currentFrameStyle, base);
+  tapes.forEach((el, i) => {
+    el.style.background = `repeating-linear-gradient(45deg, ${hexToRgba(colors[i % 2], 0.85)} 0 7px, rgba(255,255,255,0.5) 7px 14px)`;
+    el.style.opacity = '1';
+  });
+}
+safeSetup(setupPreviewLook);
 
 // Live redraw on memory log typing
 const memoryLogInput = document.querySelector('.typewriter-input');
@@ -2658,6 +4742,7 @@ function handleDragEnd(e) {
     placedStickers.splice(draggingStickerIndex, 1);
     selectedStickerIndex = -1;
     syncStickerColorUI();
+    syncStickerControls();
     redrawEditCanvas();
   }
 
@@ -2667,6 +4752,8 @@ function handleDragEnd(e) {
 }
 
 window.onScreenChange = (screenId) => {
+  sessionScreen = screenId; // untuk memulihkan layar ini saat refresh
+  scheduleSessionSave();
   if (screenId === 'landingPage' || screenId === 'welcomeScreen') {
     appState = 'welcome';
     loopRunning = false;
@@ -2710,6 +4797,8 @@ function finishEditAndReturn(save) {
 
   resetEverything();
   appState = "welcome";
+  sessionScreen = 'welcomeScreen';
+  saveSessionState();
 }
 
 document.getElementById('savePhotoBtn').addEventListener('click', () => finishEditAndReturn(true));
@@ -2753,6 +4842,15 @@ window.addEventListener('fullscreenchange', () => {
 // [MOBILE] BLOK TAMBAHAN UNTUK KEMUDAHAN DI HP
 // ============================================================
 
+// Menjalankan setup UI tambahan; jika gagal, bagian lain aplikasi tetap berjalan
+function safeSetup(fn) {
+  try {
+    fn();
+  } catch (err) {
+    console.error('[PuzzleCam] gagal menyiapkan', fn.name, err);
+  }
+}
+
 // Perbaikan CSS untuk layar sentuh (disuntikkan lewat JS, index.html tidak perlu diubah)
 (function injectMobileStyles() {
   const style = document.createElement("style");
@@ -2787,28 +4885,238 @@ window.addEventListener('fullscreenchange', () => {
     }
 
     @media (max-width: 767px) {
-      /* 2. Bar bawah di editor terlalu besar dan menutupi foto:
-            ubah menjadi tombol simpan bulat kecil di kiri bawah. */
+      /* 2. Bar bawah lama di editor disembunyikan: tombol simpan kini ada di bar tab panel editor. */
       #editPhotoScreen > nav {
-        width: 56px !important;
-        max-width: 56px !important;
-        height: 56px !important;
-        left: 16px !important;
-        right: auto !important;
-        bottom: calc(env(safe-area-inset-bottom, 0px) + 16px) !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        transform: none !important;
-        border-radius: 9999px !important;
-        border: 2px dashed rgba(255, 255, 255, 0.45) !important;
-        justify-content: center !important;
-      }
-      /* 3. Tempat sampah hanya muncul saat stiker sedang diseret. */
-      #trashBin:not(.opacity-100) {
-        opacity: 0 !important;
-        pointer-events: none !important;
+        display: none !important;
       }
     }
+
+    /* 3. Tempat sampah dihapus dari tampilan: stiker dihapus lewat tombol "Delete sticker" di tab Stickers.
+          Elemennya dipindah jauh keluar layar (bukan dihapus) supaya kode seret stiker tidak error. */
+    #trashBin {
+      left: -9999px !important;
+      top: -9999px !important;
+      right: auto !important;
+      bottom: auto !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+
+    /* 4. Panel editor bertab */
+    #editorHead { background: #fbf9f5; position: sticky; top: 0; z-index: 6; padding-bottom: 6px; }
+    @media (min-width: 768px) {
+      /* Desktop: panel tidak lagi memanjang ke bawah; isinya di-scroll di dalam panel */
+      #editPhotoScreen aside.editor-sheet {
+        max-height: calc(100vh - 150px);
+        overflow-y: auto;
+        align-self: flex-start;
+        overscroll-behavior: contain;
+      }
+    }
+    #editorTabs { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+    .editor-tab {
+      flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px;
+      height: 38px; border-radius: 9999px; border: 1px solid rgba(0,0,0,0.12);
+      background: #efeeea; color: #504444; font: 700 12px 'Nunito Sans', sans-serif;
+      cursor: pointer; touch-action: manipulation;
+    }
+    .editor-tab.active { background: #7b5455; color: #ffffff; border-color: #7b5455; }
+    .editor-quick-save {
+      display: none; flex: 0 0 38px; width: 38px; height: 38px; border-radius: 9999px; border: none;
+      background: #446279; color: #ffffff; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .sheet-handle { display: none; }
+
+    @media (max-width: 767px) {
+      /* Di HP panel menjadi lembar di bawah layar agar foto tetap terlihat saat mengedit */
+      #editPhotoScreen aside.editor-sheet {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 160;
+        width: 100%; max-height: 48vh; overflow-y: auto; overscroll-behavior: contain;
+        background: rgba(251, 249, 245, 0.98);
+        border-radius: 22px 22px 0 0;
+        box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.2);
+        padding: 4px 14px calc(env(safe-area-inset-bottom, 0px) + 14px);
+      }
+      #editPhotoScreen aside.editor-sheet.collapsed { max-height: none; overflow: visible; }
+      .editor-sheet.collapsed > :not(#editorHead) { display: none !important; }
+      .sheet-handle {
+        display: block; box-sizing: content-box; width: 56px; height: 5px; padding: 8px 0;
+        margin: 0 auto; background-color: #d4c2c2; background-clip: content-box; cursor: pointer;
+      }
+      .editor-quick-save { display: flex; }
+      #editPhotoScreen main { padding-bottom: 52vh !important; }
+    }
+
+    /* 5. Kanvas editor: sentuhan di area kosong tetap bisa men-scroll halaman
+          (menyeret stiker sudah mencegah scroll lewat preventDefault di handleDragStart) */
+    #editCanvas { touch-action: pan-y !important; }
+
+    /* 6. Tampilan panel editor: kartu kertas dengan pita washi, chip, dan slider bertema scrapbook */
+    #editPhotoScreen aside.editor-sheet { font-family: 'Nunito Sans', sans-serif; scrollbar-width: thin; scrollbar-color: #d9c4bd transparent; }
+    #editPhotoScreen aside.editor-sheet::-webkit-scrollbar, #stickerPackBox::-webkit-scrollbar { width: 6px; }
+    #editPhotoScreen aside.editor-sheet::-webkit-scrollbar-thumb, #stickerPackBox::-webkit-scrollbar-thumb { background: #d9c4bd; border-radius: 6px; }
+    #stickerPackBox { scrollbar-width: thin; scrollbar-color: #d9c4bd transparent; }
+
+    #editPhotoScreen aside.editor-sheet > section {
+      position: relative;
+      background: #fffdf8;
+      border: 1.5px dashed #dccbc3;
+      border-radius: 16px;
+      padding: 24px 18px 18px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 6px 16px rgba(123, 84, 85, 0.08);
+    }
+    #editPhotoScreen aside.editor-sheet > section::before {
+      content: '';
+      position: absolute;
+      top: -9px;
+      left: 26px;
+      width: 72px;
+      height: 18px;
+      z-index: 1;
+      background: repeating-linear-gradient(45deg, rgba(244, 166, 184, 0.75) 0 7px, rgba(255, 255, 255, 0.5) 7px 14px);
+      transform: rotate(-3deg);
+      border-radius: 2px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+      pointer-events: none;
+    }
+    #editPhotoScreen aside.editor-sheet > section:nth-of-type(2)::before {
+      background: repeating-linear-gradient(45deg, rgba(171, 202, 229, 0.85) 0 7px, rgba(255, 255, 255, 0.5) 7px 14px);
+      transform: rotate(2deg);
+    }
+    #editPhotoScreen aside.editor-sheet > section:nth-of-type(3)::before {
+      background: repeating-linear-gradient(45deg, rgba(247, 215, 116, 0.85) 0 7px, rgba(255, 255, 255, 0.5) 7px 14px);
+      transform: rotate(-2deg);
+    }
+    #editPhotoScreen aside.editor-sheet > section h2 { font-family: 'Courier Prime', monospace; font-weight: 700; color: #7b5455; }
+
+    .editor-tab {
+      height: 42px; border-radius: 14px; border: 1.5px solid transparent;
+      background: #f1ebe4; color: #6b5a5a; letter-spacing: 0.01em;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+    }
+    .editor-tab:hover { transform: translateY(-1px); background: #f7efe8; }
+    .editor-tab.active {
+      background: #7b5455; color: #ffffff; border-color: #7b5455;
+      box-shadow: 0 5px 12px rgba(123, 84, 85, 0.35);
+      outline: 1.5px dashed rgba(255, 255, 255, 0.55); outline-offset: -5px;
+    }
+    .editor-tab .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 500; }
+    .editor-tab.active .material-symbols-outlined { font-variation-settings: 'FILL' 1, 'wght' 500; }
+    #editorTabs { gap: 8px; }
+
+    .pc-block { margin-top: 18px; padding-top: 16px; border-top: 1.5px dashed #e6d9d2; }
+    .pc-title {
+      display: flex; align-items: center; gap: 6px; margin-bottom: 10px;
+      font: 700 13px 'Courier Prime', monospace; color: #7b5455;
+    }
+    .pc-title .material-symbols-outlined { font-size: 18px; }
+    .pc-hint { font: 400 11px 'Nunito Sans', sans-serif; color: #9a8585; }
+    .pc-sub {
+      margin: 12px 0 7px; font: 800 10px 'Nunito Sans', sans-serif; letter-spacing: 0.1em;
+      text-transform: uppercase; color: #9a8585;
+    }
+
+    .pc-pill {
+      height: 28px; padding: 0 12px; border-radius: 9999px; border: 1px solid #e3d6ce; background: #ffffff;
+      color: #5b4b4b; font: 700 11px 'Nunito Sans', sans-serif; cursor: pointer; touch-action: manipulation;
+      box-shadow: 0 1px 0 rgba(0, 0, 0, 0.04);
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .pc-pill:hover { border-color: #c9a9a6; transform: translateY(-1px); }
+    .pc-pill.on { background: #7b5455; border-color: #7b5455; color: #ffffff; box-shadow: 0 3px 9px rgba(123, 84, 85, 0.32); }
+
+    .pc-chip { padding: 0; border: none; background: none; cursor: pointer; text-align: center; touch-action: manipulation; }
+    .pc-chip canvas {
+      width: 100%; aspect-ratio: 1 / 1; display: block; border-radius: 12px; border: 1px solid rgba(0, 0, 0, 0.12);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .pc-chip:hover canvas { transform: translateY(-2px); box-shadow: 0 7px 14px rgba(0, 0, 0, 0.13); }
+    .pc-chip.on canvas { box-shadow: 0 0 0 2px #fffdf8, 0 0 0 4px #7b5455; }
+    .pc-chip span { display: block; margin-top: 5px; font: 700 10px 'Nunito Sans', sans-serif; color: #6b5a5a; }
+    .pc-chip.on span { color: #7b5455; }
+
+    .pc-cell {
+      background: #ffffff; border: 1px solid #efe5de; border-radius: 12px; box-shadow: 0 2px 0 rgba(0, 0, 0, 0.05);
+      padding: 6px; display: flex; align-items: center; justify-content: center; aspect-ratio: 1 / 1;
+      cursor: pointer; touch-action: manipulation; transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .pc-cell:hover { transform: translateY(-2px) rotate(-2deg); box-shadow: 0 9px 16px rgba(123, 84, 85, 0.16); }
+    .pc-cell:active { transform: scale(0.94); }
+    .pc-emoji { font-size: 22px; line-height: 1; padding: 3px; }
+
+    .pc-swatch {
+      width: 26px; height: 26px; border-radius: 9999px; border: 2px solid #ffffff; cursor: pointer; touch-action: manipulation;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); transition: transform 0.12s ease, box-shadow 0.12s ease;
+    }
+    .pc-swatch:hover { transform: scale(1.12); }
+    .pc-swatch.on { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18), 0 0 0 3px #7b5455; }
+    .pc-colorpick { width: 30px; height: 26px; padding: 0; border: 1px solid #e3d6ce; border-radius: 8px; background: none; cursor: pointer; }
+
+    .pc-slider-row { display: flex; align-items: center; gap: 12px; font: 700 11px 'Nunito Sans', sans-serif; color: #5b4b4b; }
+    .pc-slider-row > span { flex: 0 0 48px; }
+    .pc-range {
+      -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 6px; border-radius: 9999px;
+      background: #eadfd8; outline: none;
+    }
+    .pc-range::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%;
+      background: #7b5455; border: 3px solid #ffffff; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3); cursor: pointer;
+    }
+    .pc-range::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #7b5455; border: 3px solid #ffffff; cursor: pointer; }
+    .pc-range:disabled { opacity: 0.45; }
+
+    .pc-danger {
+      height: 32px; border-radius: 9999px; border: 1.5px dashed rgba(186, 26, 26, 0.45); background: #fff1ef; color: #93000a;
+      font: 700 12px 'Nunito Sans', sans-serif; cursor: pointer; touch-action: manipulation; transition: background 0.15s ease;
+    }
+    .pc-danger:hover:not(:disabled) { background: #ffdad6; }
+    .pc-danger:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .typewriter-input { font-size: 15px; }
+
+    /* 7. Panel editor v2: tab seperti pembatas map yang menyatu dengan kartu kertas */
+    #editorHead { background: transparent !important; padding-bottom: 0 !important; }
+    #editorTabs { gap: 4px; margin-bottom: 0; align-items: flex-end; padding: 2px 4px 0; }
+    .editor-tab {
+      height: 40px; border-radius: 14px 14px 0 0; border: 1.5px dashed #d9c8bf; border-bottom: none;
+      background: #ece2d9; color: #7a6666; box-shadow: none !important; outline: none !important;
+      transform: none !important; margin-bottom: 0;
+    }
+    .editor-tab:hover { background: #f4ebe3; }
+    .editor-tab.active {
+      height: 44px; margin-bottom: -2px; position: relative; z-index: 3;
+      background: #fffdf8; color: #7b5455; border-color: #dccbc3;
+    }
+    .editor-tab.active .material-symbols-outlined { color: #7b5455; }
+    #editPhotoScreen aside.editor-sheet > section { border-radius: 6px 18px 18px 18px; padding-top: 20px; }
+    #editPhotoScreen aside.editor-sheet > section::before { display: none; }
+    #editPhotoScreen aside.editor-sheet > section > .absolute { display: none; }
+
+    @media (min-width: 768px) {
+      /* Desktop: kepala tab melayang di atas dengan kaca buram agar menyatu dengan kertas di belakangnya */
+      #editorHead { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+    }
+    @media (max-width: 767px) {
+      #editorHead { background: rgba(251, 249, 245, 0.98) !important; padding-top: 2px; }
+      .editor-quick-save { margin-bottom: 4px; }
+    }
+
+    /* 8. Pratinjau foto: kertas di atas meja dengan bayangan berlapis, tanpa bingkai putih ganda */
+    #editPhotoScreen #photoStrip { border: 0 !important; background: transparent !important; box-shadow: none !important; }
+    #editPhotoScreen #photoStrip > .flex { padding: 0 !important; }
+    #editPhotoScreen #editCanvas {
+      border-radius: 2px;
+      box-shadow: 0 1px 1px rgba(60, 40, 30, 0.18), 0 6px 10px rgba(60, 40, 30, 0.14), 0 22px 34px rgba(60, 40, 30, 0.18);
+    }
+
+    /* 9. Pemilih warna bebas berbentuk bulat seperti swatch lainnya */
+    .pc-colorpick {
+      -webkit-appearance: none; appearance: none; width: 26px; height: 26px; padding: 0; border-radius: 9999px;
+      border: 2px solid #ffffff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); overflow: hidden; background: none;
+    }
+    .pc-colorpick::-webkit-color-swatch-wrapper { padding: 0; }
+    .pc-colorpick::-webkit-color-swatch { border: none; border-radius: 9999px; }
+    .pc-colorpick::-moz-color-swatch { border: none; border-radius: 9999px; }
   `;
   document.head.appendChild(style);
 })();
@@ -3009,3 +5317,6 @@ function setupMobileUI() {
     updateMobileGallery();
   }, 150);
 }
+
+// Pulihkan layar terakhir (setelah refresh) saat semua bagian aplikasi sudah siap
+restoreSession().catch((err) => console.error('[PuzzleCam] restoreSession', err));
