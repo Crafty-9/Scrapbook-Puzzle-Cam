@@ -19,8 +19,12 @@ Izinkan akses kamera saat diminta, dan pastikan koneksi internet stabil karena m
 - **Mobile Friendly:** Tombol mengambang (**Ambil Foto**, **Simpan**, **Ulang**), geser kepingan dengan sentuhan, area ambil dan snap yang lebih longgar, galeri foto yang disembunyikan agar tidak menutupi puzzle, serta layar yang tetap menyala selama bermain.
 - **Photobooth Layouts:** Pilih strip foto sebelum mulai (2, 3, atau 4 foto) dan ukuran puzzle (3x3 atau 4x4).
 - **Aesthetic Filters:** Pilihan filter *Original*, *B&W*, *Vintage*, *Korean*, *Warm Glow*, dan *Cool Blue*.
-- **Scrapbook Editor:** Hias foto *strip*-mu di ruang edit virtual! Pilih warna bingkai (10 warna pastel) dan gaya bingkai (polkadot, gingham, garis, hati, bintang, bunga) lengkap dengan hiasan jahitan dan pita (warna pita menyesuaikan bingkai), tulis catatan (gaya teks saja, label, atau panel, dengan warna teks putih atau hitam yang menyesuaikan bingkai; catatan panjang otomatis turun ke baris berikutnya), tempelkan stiker dengan *drag-and-drop* (mouse maupun sentuhan), dan ubah warna tiap stiker lewat palet **Sticker Color** (ketuk stiker di foto untuk memilihnya, lalu pilih warna).
+- **Scrapbook Editor:** Hias foto *strip*-mu seperti halaman scrapbook sungguhan lewat tiga tab: **Frame**, **Stickers**, dan **Caption**. Panelnya bergaya halaman buku catatan: tab berwarna (Frame merah muda, Stickers biru, Caption kuning) dengan warna aksen yang mengikuti tab, kertas bertekstur, dan tombol **Save Photo** yang selalu terlihat di bawah saat isi panel di-scroll. Seluruh teks panel berbahasa Inggris. Di HP panel berupa lembar di bawah layar yang bisa diciutkan, jadi fotomu tetap terlihat saat mengedit. Pratinjau foto tampil sebagai kertas yang diletakkan di atas meja dengan bayangan berlapis.
+  - **Frame:** 10 warna pastel; **Paper** dengan 13 gaya (7 klasik dan 6 kertas scrapbook: kraft, lined, graph, news, airmail, doodle); **Photo Style** dengan 4 pilihan (Flat, Polaroid, Tilted, Rounded) yang menyusun ulang foto sebagai cetakan dengan tepi putih, bayangan, dan kemiringan; serta **Details** (Paper Grain, Washi Strips, Photo Tape, Photo Corners, Photo Outline, Stitching, Lace Edge). Warna pita dan hiasan mengikuti palet tiap kertas agar menyatu dengan bingkainya.
+  - **Stickers:** lima paket (**Scrapbook**: polaroid, prangko, tiket, kamera, surat, pensil, label, washi, sticky note, film, daun, kancing; **Craft**: klip kertas, pushpin, jepitan, cap pos, selotip, brad, staples, felt heart; **Cute**: 12 stiker kawaii; **Emoji**; dan **Icons**). Semua stiker punya bayangan yang searah, bisa digeser, diperbesar, diputar, diwarnai (kecuali emoji), dan dihapus lewat tombol **Delete sticker** (di komputer juga dengan tombol Delete).
+  - **Caption:** catatan dengan gaya teks saja, label, atau panel (semuanya bersudut lurus), warna teks putih atau hitam yang menyesuaikan bingkai, serta 5 pilihan font (Typewriter, Handwriting, Gaegu, Baloo, Dancing). Catatan panjang otomatis turun ke baris berikutnya, dan ada penghitung karakter (maksimal 140).
 - **Printing Animation:** Rasakan sensasi menunggu foto dicetak dengan animasi mesin cetak virtual sebelum masuk ke mode edit!
+- **Tetap di halaman yang sama saat refresh:** layar terakhir (halaman awal, pemilihan, kamera, atau editor), pilihan layout/ukuran puzzle/filter, foto yang sudah diambil, dan hasil editan (bingkai, hiasan, stiker, catatan) dipulihkan setelah halaman di-refresh. Data disimpan sementara di browser (sessionStorage) dan hilang saat tab ditutup. Puzzle yang sedang disusun belum dipulihkan, jadi foto yang sedang diambil perlu diulang.
 
 ---
 
@@ -72,7 +76,7 @@ Disarankan memakai **Google Chrome**. Safari di iPhone belum diuji.
 4. Gunakan gestur **mencubit (pinch)** dan geser tanganmu untuk memindahkan kepingan. Kamu juga bisa menyeretnya dengan mouse.
 5. Setelah *puzzle* tersusun, buat **kepalan tangan (fist)** dan tahan untuk menyimpan. Kalau puzzle belum selesai, kepalan tangan akan mengulang pengambilan foto.
 6. Ulangi sampai seluruh slot foto pada layout *photobooth* terpenuhi.
-7. Tunggu animasi *printing* selesai, lalu hias fotomu di ruang edit dengan stiker dan warna bingkai.
+7. Tunggu animasi *printing* selesai, lalu hias fotomu di ruang edit lewat tab **Frame**, **Stickers**, dan **Caption**.
 8. Simpan hasilnya dengan tombol **Save Photo** untuk mengunduh gambar.
 
 ### Di HP
@@ -82,7 +86,7 @@ Disarankan memakai **Google Chrome**. Safari di iPhone belum diuji.
 3. Tunggu sampai status **"siap"**, lalu ketuk **Ambil Foto**. Kamu punya 5 detik untuk bergaya sebelum foto diambil di bingkai tengah layar.
 4. **Geser kepingan dengan jari** di layar untuk menyusun puzzle. Gestur cubit di depan kamera tetap bisa dipakai.
 5. Setelah puzzle tersusun, ketuk **Simpan**. Ketuk **Ulang** kalau ingin mengambil foto lagi. Foto-foto sebelumnya disembunyikan agar tidak menutupi puzzle; ketuk penghitung foto di bagian atas layar (misalnya `1 / 3`) untuk melihatnya sebentar.
-6. Ulangi sampai strip foto penuh, lalu hias di ruang edit: seret stiker dengan jari dan buang ke ikon tempat sampah.
+6. Ulangi sampai strip foto penuh, lalu hias di ruang edit: pilih tab **Frame**, **Stickers**, atau **Caption** di panel bawah (tarik gagangnya untuk menciutkan), seret stiker dengan jari, dan hapus stiker lewat tombol **Delete sticker** di tab **Stickers**.
 7. Simpan hasil akhir dengan tombol **Save Photo** atau ikon simpan di bar bawah.
 
 ---

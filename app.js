@@ -2886,11 +2886,24 @@ function syncCaptionUI() {
   });
 }
 
+function updateCaptionCounter() {
+  const input = document.querySelector('.typewriter-input');
+  const counter = document.getElementById('captionCounter');
+  if (input && counter) counter.textContent = `${input.value.length} / ${input.maxLength > 0 ? input.maxLength : 140}`;
+}
+
 function setupCaptionControls() {
   const input = document.querySelector('.typewriter-input');
   if (!input || document.getElementById('captionStyleBar')) return;
   input.maxLength = 140; // a very long caption will not fit on the strip
   loadExtraCaptionFonts();
+
+  const counter = document.createElement('div');
+  counter.id = 'captionCounter';
+  counter.className = 'pc-counter';
+  input.insertAdjacentElement('afterend', counter);
+  input.addEventListener('input', updateCaptionCounter);
+  updateCaptionCounter();
 
   const bar = document.createElement('div');
   bar.id = 'captionStyleBar';
@@ -2939,7 +2952,7 @@ function setupCaptionControls() {
     },
   ));
 
-  input.insertAdjacentElement('afterend', bar);
+  counter.insertAdjacentElement('afterend', bar);
   syncCaptionUI();
 }
 safeSetup(setupCaptionControls);
@@ -4246,6 +4259,7 @@ async function restoreEditor(ed) {
   if (ed.capFont) captionFontId = ed.capFont;
   const input = document.querySelector('.typewriter-input');
   if (input && typeof ed.caption === 'string') input.value = ed.caption;
+  updateCaptionCounter();
 
   renderFrameStylePreviews();
   syncFrameStyleUI();
@@ -4356,12 +4370,20 @@ function setupEditorTabs() {
   bar.id = 'editorTabs';
   head.appendChild(bar);
 
+  // Kepala (tab) tetap di atas, isi panel di-scroll sendiri, tombol simpan tetap di bawah
+  const body = document.createElement('div');
+  body.id = 'editorBody';
+  const foot = document.createElement('div');
+  foot.id = 'editorFoot';
+
   const btns = {};
   const show = (key, expand) => {
     Object.entries(panes).forEach(([k, el]) => {
       el.style.display = k === key ? '' : 'none';
     });
     Object.entries(btns).forEach(([k, b]) => b.classList.toggle('active', k === key));
+    aside.dataset.tab = key; // warna aksen panel mengikuti tab
+    body.scrollTop = 0;
     if (expand) aside.classList.remove('collapsed');
   };
 
@@ -4370,7 +4392,7 @@ function setupEditorTabs() {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'editor-tab';
-      b.innerHTML = `<span class="material-symbols-outlined" style="font-size:18px;">${icon}</span><span>${label}</span>`;
+      b.innerHTML = `<span class="material-symbols-outlined">${icon}</span><span>${label}</span>`;
       b.addEventListener('click', () => show(key, true));
       bar.appendChild(b);
       btns[key] = b;
@@ -4391,6 +4413,18 @@ function setupEditorTabs() {
   handle.addEventListener('click', () => aside.classList.toggle('collapsed'));
 
   aside.insertBefore(head, aside.firstChild);
+  Array.from(aside.children).forEach((el) => {
+    if (el === head) return;
+    if (el.tagName === 'DIV' && !el.children.length && !el.textContent.trim()) {
+      el.remove(); // pengisi kosong bawaan HTML
+      return;
+    }
+    if (el.id === 'savePhotoBtn' || el.id === 'skipEditBtnTop') foot.appendChild(el);
+    else body.appendChild(el);
+  });
+  aside.appendChild(body);
+  aside.appendChild(foot);
+
   editorTabsApi = { show };
   show('frame', false);
 }
@@ -4902,204 +4936,235 @@ function safeSetup(fn) {
       pointer-events: none !important;
     }
 
-    /* 4. Panel editor bertab */
-    #editorHead { background: #fbf9f5; position: sticky; top: 0; z-index: 6; padding-bottom: 6px; }
-    @media (min-width: 768px) {
-      /* Desktop: panel tidak lagi memanjang ke bawah; isinya di-scroll di dalam panel */
-      #editPhotoScreen aside.editor-sheet {
-        max-height: calc(100vh - 150px);
-        overflow-y: auto;
-        align-self: flex-start;
-        overscroll-behavior: contain;
-      }
+    /* 4. Panel editor v3: halaman buku catatan dengan tab berwarna, kertas bertekstur, dan bayangan berlapis */
+    #editPhotoScreen aside.editor-sheet {
+      --accent: #b9566e; --accent-ink: #ffffff; --tint: #fbe3e8; --paper: #fffdf8;
+      position: relative; display: flex; flex-direction: column; overflow: hidden;
+      background-color: var(--paper); background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .45  0 0 0 0 .33  0 0 0 0 .25  0 0 0 .07 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+      border: 1px solid #ecdfd5; border-radius: 22px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.95) inset, 0 2px 3px rgba(80, 55, 40, 0.06), 0 24px 44px -16px rgba(123, 84, 85, 0.3);
+      font-family: 'Nunito Sans', sans-serif;
     }
-    #editorTabs { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+    #editPhotoScreen aside.editor-sheet[data-tab="stickers"] { --accent: #4a78a3; --tint: #e0ecf7; }
+    #editPhotoScreen aside.editor-sheet[data-tab="caption"] { --accent: #a87814; --tint: #fbf0c8; }
+
+    #editorHead {
+      position: relative; z-index: 6; padding: 10px 12px 0;
+      background-color: #f2e8dd; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .45  0 0 0 0 .33  0 0 0 0 .25  0 0 0 .07 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>"); border-bottom: 1px solid #e8dacd;
+    }
+    #editorTabs { display: flex; align-items: flex-end; gap: 4px; }
     .editor-tab {
-      flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px;
-      height: 38px; border-radius: 9999px; border: 1px solid rgba(0,0,0,0.12);
-      background: #efeeea; color: #504444; font: 700 12px 'Nunito Sans', sans-serif;
-      cursor: pointer; touch-action: manipulation;
+      position: relative; flex: 1; height: 40px; display: flex; align-items: center; justify-content: center; gap: 6px;
+      border: none; border-radius: 12px 12px 0 0; background: transparent; color: #8d7773;
+      font: 800 12px 'Nunito Sans', sans-serif; letter-spacing: 0.02em; cursor: pointer; touch-action: manipulation;
+      transition: background 0.15s ease, color 0.15s ease;
     }
-    .editor-tab.active { background: #7b5455; color: #ffffff; border-color: #7b5455; }
+    .editor-tab:nth-child(1) { --tc: #d9778f; }
+    .editor-tab:nth-child(2) { --tc: #5b8fbf; }
+    .editor-tab:nth-child(3) { --tc: #d19a1f; }
+    .editor-tab .material-symbols-outlined { color: var(--tc); font-size: 18px; font-variation-settings: 'FILL' 0, 'wght' 500; }
+    .editor-tab:hover { background: rgba(255, 255, 255, 0.55); }
+    .editor-tab.active {
+      height: 44px; margin-bottom: -1px; background: var(--paper); color: #5b4545;
+      box-shadow: 0 -3px 8px rgba(80, 55, 40, 0.07);
+    }
+    .editor-tab.active::before {
+      content: ''; position: absolute; top: 0; left: 12px; right: 12px; height: 3px; border-radius: 0 0 4px 4px; background: var(--tc);
+    }
+    .editor-tab.active .material-symbols-outlined { font-variation-settings: 'FILL' 1, 'wght' 500; }
     .editor-quick-save {
-      display: none; flex: 0 0 38px; width: 38px; height: 38px; border-radius: 9999px; border: none;
+      display: none; flex: 0 0 38px; width: 38px; height: 38px; margin-bottom: 4px; border-radius: 9999px; border: none;
       background: #446279; color: #ffffff; align-items: center; justify-content: center; cursor: pointer;
+      box-shadow: 0 3px 0 #34506a;
     }
     .sheet-handle { display: none; }
 
-    @media (max-width: 767px) {
-      /* Di HP panel menjadi lembar di bawah layar agar foto tetap terlihat saat mengedit */
-      #editPhotoScreen aside.editor-sheet {
-        position: fixed; left: 0; right: 0; bottom: 0; z-index: 160;
-        width: 100%; max-height: 48vh; overflow-y: auto; overscroll-behavior: contain;
-        background: rgba(251, 249, 245, 0.98);
-        border-radius: 22px 22px 0 0;
-        box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.2);
-        padding: 4px 14px calc(env(safe-area-inset-bottom, 0px) + 14px);
-      }
-      #editPhotoScreen aside.editor-sheet.collapsed { max-height: none; overflow: visible; }
-      .editor-sheet.collapsed > :not(#editorHead) { display: none !important; }
-      .sheet-handle {
-        display: block; box-sizing: content-box; width: 56px; height: 5px; padding: 8px 0;
-        margin: 0 auto; background-color: #d4c2c2; background-clip: content-box; cursor: pointer;
-      }
-      .editor-quick-save { display: flex; }
-      #editPhotoScreen main { padding-bottom: 52vh !important; }
+    /* Isi panel di-scroll sendiri; tab dan tombol simpan tetap di tempat */
+    #editorBody {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px 18px 10px;
+      scrollbar-width: thin; scrollbar-color: #dcc8bf transparent;
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%);
+      mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%);
     }
+    #editorBody::-webkit-scrollbar { width: 8px; }
+    #editorBody::-webkit-scrollbar-track { background: transparent; }
+    #editorBody::-webkit-scrollbar-thumb { background: #dcc8bf; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+    #stickerPackBox { scrollbar-width: thin; scrollbar-color: #dcc8bf transparent; }
+    #stickerPackBox::-webkit-scrollbar { width: 6px; }
+    #stickerPackBox::-webkit-scrollbar-thumb { background: #dcc8bf; border-radius: 6px; }
 
-    /* 5. Kanvas editor: sentuhan di area kosong tetap bisa men-scroll halaman
-          (menyeret stiker sudah mencegah scroll lewat preventDefault di handleDragStart) */
-    #editCanvas { touch-action: pan-y !important; }
+    #editorBody > section {
+      background: none !important; border: none !important; padding: 0 0 6px !important; box-shadow: none !important;
+      border-radius: 0 !important; position: static;
+    }
+    #editorBody > section::before { display: none; }
+    #editorBody > section > .absolute { display: none; }
+    #editorBody > section > h2,
+    #editorBody > section > label {
+      display: flex; align-items: center; gap: 8px; margin: 0 0 16px;
+      font: 700 24px/1 'Gaegu', 'Nanum Pen Script', cursive; color: var(--accent); text-shadow: 0 1px 0 #ffffff;
+    }
+    #editorBody > section > h2 .material-symbols-outlined { font-size: 22px; color: var(--accent); }
+    #editorBody > section > h2::after,
+    #editorBody > section > label::after {
+      content: ''; flex: 1; height: 10px; background: var(--accent); opacity: 0.4;
+      -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='8'><path d='M0 4 Q6 0 12 4 T24 4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/></svg>") repeat-x center / 24px 8px; mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='8'><path d='M0 4 Q6 0 12 4 T24 4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/></svg>") repeat-x center / 24px 8px;
+    }
+    #editorBody > section > p { margin: 10px 0 0; font: italic 11px 'Nunito Sans', sans-serif; color: #b59d96; }
 
-    /* 6. Tampilan panel editor: kartu kertas dengan pita washi, chip, dan slider bertema scrapbook */
-    #editPhotoScreen aside.editor-sheet { font-family: 'Nunito Sans', sans-serif; scrollbar-width: thin; scrollbar-color: #d9c4bd transparent; }
-    #editPhotoScreen aside.editor-sheet::-webkit-scrollbar, #stickerPackBox::-webkit-scrollbar { width: 6px; }
-    #editPhotoScreen aside.editor-sheet::-webkit-scrollbar-thumb, #stickerPackBox::-webkit-scrollbar-thumb { background: #d9c4bd; border-radius: 6px; }
-    #stickerPackBox { scrollbar-width: thin; scrollbar-color: #d9c4bd transparent; }
-
-    #editPhotoScreen aside.editor-sheet > section {
-      position: relative;
-      background: #fffdf8;
-      border: 1.5px dashed #dccbc3;
-      border-radius: 16px;
-      padding: 24px 18px 18px;
-      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 6px 16px rgba(123, 84, 85, 0.08);
-    }
-    #editPhotoScreen aside.editor-sheet > section::before {
-      content: '';
-      position: absolute;
-      top: -9px;
-      left: 26px;
-      width: 72px;
-      height: 18px;
-      z-index: 1;
-      background: repeating-linear-gradient(45deg, rgba(244, 166, 184, 0.75) 0 7px, rgba(255, 255, 255, 0.5) 7px 14px);
-      transform: rotate(-3deg);
-      border-radius: 2px;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
-      pointer-events: none;
-    }
-    #editPhotoScreen aside.editor-sheet > section:nth-of-type(2)::before {
-      background: repeating-linear-gradient(45deg, rgba(171, 202, 229, 0.85) 0 7px, rgba(255, 255, 255, 0.5) 7px 14px);
-      transform: rotate(2deg);
-    }
-    #editPhotoScreen aside.editor-sheet > section:nth-of-type(3)::before {
-      background: repeating-linear-gradient(45deg, rgba(247, 215, 116, 0.85) 0 7px, rgba(255, 255, 255, 0.5) 7px 14px);
-      transform: rotate(-2deg);
-    }
-    #editPhotoScreen aside.editor-sheet > section h2 { font-family: 'Courier Prime', monospace; font-weight: 700; color: #7b5455; }
-
-    .editor-tab {
-      height: 42px; border-radius: 14px; border: 1.5px solid transparent;
-      background: #f1ebe4; color: #6b5a5a; letter-spacing: 0.01em;
-      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
-    }
-    .editor-tab:hover { transform: translateY(-1px); background: #f7efe8; }
-    .editor-tab.active {
-      background: #7b5455; color: #ffffff; border-color: #7b5455;
-      box-shadow: 0 5px 12px rgba(123, 84, 85, 0.35);
-      outline: 1.5px dashed rgba(255, 255, 255, 0.55); outline-offset: -5px;
-    }
-    .editor-tab .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 500; }
-    .editor-tab.active .material-symbols-outlined { font-variation-settings: 'FILL' 1, 'wght' 500; }
-    #editorTabs { gap: 8px; }
-
-    .pc-block { margin-top: 18px; padding-top: 16px; border-top: 1.5px dashed #e6d9d2; }
-    .pc-title {
-      display: flex; align-items: center; gap: 6px; margin-bottom: 10px;
-      font: 700 13px 'Courier Prime', monospace; color: #7b5455;
-    }
-    .pc-title .material-symbols-outlined { font-size: 18px; }
-    .pc-hint { font: 400 11px 'Nunito Sans', sans-serif; color: #9a8585; }
-    .pc-sub {
-      margin: 12px 0 7px; font: 800 10px 'Nunito Sans', sans-serif; letter-spacing: 0.1em;
-      text-transform: uppercase; color: #9a8585;
-    }
-
-    .pc-pill {
-      height: 28px; padding: 0 12px; border-radius: 9999px; border: 1px solid #e3d6ce; background: #ffffff;
-      color: #5b4b4b; font: 700 11px 'Nunito Sans', sans-serif; cursor: pointer; touch-action: manipulation;
-      box-shadow: 0 1px 0 rgba(0, 0, 0, 0.04);
-      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-    }
-    .pc-pill:hover { border-color: #c9a9a6; transform: translateY(-1px); }
-    .pc-pill.on { background: #7b5455; border-color: #7b5455; color: #ffffff; box-shadow: 0 3px 9px rgba(123, 84, 85, 0.32); }
-
-    .pc-chip { padding: 0; border: none; background: none; cursor: pointer; text-align: center; touch-action: manipulation; }
-    .pc-chip canvas {
-      width: 100%; aspect-ratio: 1 / 1; display: block; border-radius: 12px; border: 1px solid rgba(0, 0, 0, 0.12);
+    #borderOptions .border-btn {
+      border: 3px solid #ffffff !important; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 3px 6px rgba(80, 55, 40, 0.16);
       transition: transform 0.15s ease, box-shadow 0.15s ease;
     }
-    .pc-chip:hover canvas { transform: translateY(-2px); box-shadow: 0 7px 14px rgba(0, 0, 0, 0.13); }
-    .pc-chip.on canvas { box-shadow: 0 0 0 2px #fffdf8, 0 0 0 4px #7b5455; }
+    #borderOptions .border-btn.border-primary {
+      box-shadow: 0 0 0 2.5px var(--accent), 0 6px 12px rgba(80, 55, 40, 0.24) !important; transform: scale(1.07);
+    }
+
+    .pc-block { position: relative; margin-top: 24px; padding-top: 22px; }
+    .pc-block::before {
+      content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+      background: repeating-linear-gradient(90deg, #e6d5c9 0 7px, transparent 7px 13px);
+    }
+    .pc-title {
+      display: flex; align-items: center; gap: 8px; margin: 0 0 12px;
+      font: 800 11px 'Nunito Sans', sans-serif; letter-spacing: 0.14em; text-transform: uppercase; color: #8d6f6a;
+    }
+    .pc-title .material-symbols-outlined {
+      width: 24px; height: 24px; border-radius: 50%; background: var(--tint); color: var(--accent); font-size: 15px;
+      display: inline-flex; align-items: center; justify-content: center; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.05);
+    }
+    .pc-hint { font: 400 11px 'Nunito Sans', sans-serif; letter-spacing: 0; text-transform: none; color: #a8928c; }
+    .pc-sub { margin: 14px 0 8px; font: 800 10px 'Nunito Sans', sans-serif; letter-spacing: 0.14em; text-transform: uppercase; color: #b59d96; }
+
+    .pc-pill {
+      height: 30px; padding: 0 13px; border-radius: 9999px; border: 1px solid #eadcd2;
+      background: linear-gradient(#ffffff, #faf4ee); color: #5b4b4b; font: 800 11px 'Nunito Sans', sans-serif;
+      cursor: pointer; touch-action: manipulation;
+      box-shadow: 0 1px 0 #ffffff inset, 0 2px 4px rgba(80, 55, 40, 0.08);
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .pc-pill:hover { transform: translateY(-1px); border-color: var(--accent); color: var(--accent); }
+    .pc-pill.on {
+      background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 5px 10px -3px var(--accent);
+    }
+    .pc-pill.on::before { content: '✓ '; font-weight: 900; }
+
+    .pc-chip {
+      position: relative; padding: 5px 5px 4px; border: 1px solid #f0e4da; border-radius: 14px; background: #ffffff;
+      cursor: pointer; text-align: center; touch-action: manipulation;
+      box-shadow: 0 2px 0 rgba(80, 55, 40, 0.05), 0 8px 14px -6px rgba(80, 55, 40, 0.18);
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .pc-chip:nth-child(odd) { transform: rotate(-1.2deg); }
+    .pc-chip:nth-child(even) { transform: rotate(1deg); }
+    .pc-chip:hover { transform: translateY(-3px) rotate(0deg); box-shadow: 0 2px 0 rgba(80, 55, 40, 0.05), 0 14px 20px -8px rgba(80, 55, 40, 0.3); }
+    .pc-chip canvas { width: 100%; aspect-ratio: 1 / 1; display: block; border-radius: 9px; border: 1px solid rgba(0, 0, 0, 0.08); }
     .pc-chip span { display: block; margin-top: 5px; font: 700 10px 'Nunito Sans', sans-serif; color: #6b5a5a; }
-    .pc-chip.on span { color: #7b5455; }
+    .pc-chip.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 12px 18px -8px rgba(80, 55, 40, 0.3); transform: rotate(0deg) translateY(-1px); }
+    .pc-chip.on span { color: var(--accent); }
+    .pc-chip.on::after {
+      content: '✓'; position: absolute; top: -7px; right: -7px; width: 19px; height: 19px; border-radius: 50%;
+      background: var(--accent); color: var(--accent-ink); font: 800 11px/19px 'Nunito Sans', sans-serif; text-align: center;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
+    }
 
     .pc-cell {
-      background: #ffffff; border: 1px solid #efe5de; border-radius: 12px; box-shadow: 0 2px 0 rgba(0, 0, 0, 0.05);
+      background: #ffffff; border: 1px solid #f0e4da; border-radius: 14px; box-shadow: 0 2px 0 rgba(80, 55, 40, 0.05), 0 6px 10px -6px rgba(80, 55, 40, 0.2);
       padding: 6px; display: flex; align-items: center; justify-content: center; aspect-ratio: 1 / 1;
       cursor: pointer; touch-action: manipulation; transition: transform 0.15s ease, box-shadow 0.15s ease;
     }
-    .pc-cell:hover { transform: translateY(-2px) rotate(-2deg); box-shadow: 0 9px 16px rgba(123, 84, 85, 0.16); }
+    .pc-cell:hover { transform: translateY(-3px) rotate(-2deg); box-shadow: 0 2px 0 rgba(80, 55, 40, 0.05), 0 14px 18px -8px rgba(80, 55, 40, 0.3); }
     .pc-cell:active { transform: scale(0.94); }
     .pc-emoji { font-size: 22px; line-height: 1; padding: 3px; }
 
     .pc-swatch {
       width: 26px; height: 26px; border-radius: 9999px; border: 2px solid #ffffff; cursor: pointer; touch-action: manipulation;
-      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); transition: transform 0.12s ease, box-shadow 0.12s ease;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 2px 4px rgba(80, 55, 40, 0.15); transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
     .pc-swatch:hover { transform: scale(1.12); }
-    .pc-swatch.on { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18), 0 0 0 3px #7b5455; }
-    .pc-colorpick { width: 30px; height: 26px; padding: 0; border: 1px solid #e3d6ce; border-radius: 8px; background: none; cursor: pointer; }
-
-    .pc-slider-row { display: flex; align-items: center; gap: 12px; font: 700 11px 'Nunito Sans', sans-serif; color: #5b4b4b; }
-    .pc-slider-row > span { flex: 0 0 48px; }
-    .pc-range {
-      -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 6px; border-radius: 9999px;
-      background: #eadfd8; outline: none;
+    .pc-swatch.on { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16), 0 0 0 3px var(--accent); }
+    .pc-colorpick {
+      -webkit-appearance: none; appearance: none; width: 26px; height: 26px; padding: 0; border-radius: 9999px;
+      border: 2px solid #ffffff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); overflow: hidden; background: none; cursor: pointer;
     }
+    .pc-colorpick::-webkit-color-swatch-wrapper { padding: 0; }
+    .pc-colorpick::-webkit-color-swatch { border: none; border-radius: 9999px; }
+    .pc-colorpick::-moz-color-swatch { border: none; border-radius: 9999px; }
+
+    .pc-slider-row { display: flex; align-items: center; gap: 12px; font: 800 11px 'Nunito Sans', sans-serif; color: #5b4b4b; }
+    .pc-slider-row > span { flex: 0 0 48px; }
+    .pc-range { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 6px; border-radius: 9999px; background: #eadfd8; outline: none; }
     .pc-range::-webkit-slider-thumb {
       -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%;
-      background: #7b5455; border: 3px solid #ffffff; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3); cursor: pointer;
+      background: var(--accent); border: 3px solid #ffffff; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3); cursor: pointer;
     }
-    .pc-range::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #7b5455; border: 3px solid #ffffff; cursor: pointer; }
+    .pc-range::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 3px solid #ffffff; cursor: pointer; }
     .pc-range:disabled { opacity: 0.45; }
-
     .pc-danger {
       height: 32px; border-radius: 9999px; border: 1.5px dashed rgba(186, 26, 26, 0.45); background: #fff1ef; color: #93000a;
-      font: 700 12px 'Nunito Sans', sans-serif; cursor: pointer; touch-action: manipulation; transition: background 0.15s ease;
+      font: 800 12px 'Nunito Sans', sans-serif; cursor: pointer; touch-action: manipulation; transition: background 0.15s ease;
     }
     .pc-danger:hover:not(:disabled) { background: #ffdad6; }
     .pc-danger:disabled { opacity: 0.5; cursor: not-allowed; }
 
-    .typewriter-input { font-size: 15px; }
+    /* Memory Log: teks harus terlihat jelas. Tailwind membuat input mewarisi warna body (krem terang), jadi dipaksa gelap. */
+    #editorBody .typewriter-input {
+      display: block; width: 100%; box-sizing: border-box; border: none !important; border-radius: 12px; padding: 7px 14px;
+      color: #3b2f2f !important; -webkit-text-fill-color: #3b2f2f; caret-color: var(--accent);
+      font: 700 16px/28px 'Courier Prime', 'Courier New', monospace;
+      background-color: #fffaf0 !important;
+      background-image: repeating-linear-gradient(transparent 0 27px, #ecdcc8 27px 28px) !important;
+      box-shadow: inset 0 2px 5px rgba(80, 55, 40, 0.14), 0 1px 0 #ffffff; outline: none !important;
+    }
+    #editorBody .typewriter-input::placeholder { color: #b8a79e; font-weight: 400; }
+    #editorBody .typewriter-input:focus { box-shadow: inset 0 2px 5px rgba(80, 55, 40, 0.14), 0 0 0 3px var(--tint), 0 0 0 4px var(--accent); }
+    .pc-counter { margin-top: 6px; text-align: right; font: 800 10px 'Nunito Sans', sans-serif; color: #b59d96; }
 
-    /* 7. Panel editor v2: tab seperti pembatas map yang menyatu dengan kartu kertas */
-    #editorHead { background: transparent !important; padding-bottom: 0 !important; }
-    #editorTabs { gap: 4px; margin-bottom: 0; align-items: flex-end; padding: 2px 4px 0; }
-    .editor-tab {
-      height: 40px; border-radius: 14px 14px 0 0; border: 1.5px dashed #d9c8bf; border-bottom: none;
-      background: #ece2d9; color: #7a6666; box-shadow: none !important; outline: none !important;
-      transform: none !important; margin-bottom: 0;
+    /* Tombol simpan tetap di bawah panel, terasa seperti tombol yang bisa ditekan */
+    #editorFoot {
+      position: relative; padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 6px; align-items: stretch;
+      border-top: 1.5px dashed #eadbd0; background-color: var(--paper);
     }
-    .editor-tab:hover { background: #f4ebe3; }
-    .editor-tab.active {
-      height: 44px; margin-bottom: -2px; position: relative; z-index: 3;
-      background: #fffdf8; color: #7b5455; border-color: #dccbc3;
+    #editorFoot #savePhotoBtn {
+      width: 100%; margin: 0; padding: 13px 16px; border-radius: 14px; background: #446279; color: #ffffff;
+      display: flex; align-items: center; justify-content: center; gap: 10px; font: 700 14px 'Courier Prime', monospace;
+      box-shadow: 0 4px 0 #34506a, 0 12px 18px -6px rgba(52, 80, 106, 0.5); transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
-    .editor-tab.active .material-symbols-outlined { color: #7b5455; }
-    #editPhotoScreen aside.editor-sheet > section { border-radius: 6px 18px 18px 18px; padding-top: 20px; }
-    #editPhotoScreen aside.editor-sheet > section::before { display: none; }
-    #editPhotoScreen aside.editor-sheet > section > .absolute { display: none; }
+    #editorFoot #savePhotoBtn:hover { transform: translateY(-1px); }
+    #editorFoot #savePhotoBtn:active { transform: translateY(3px); box-shadow: 0 1px 0 #34506a, 0 4px 8px -4px rgba(52, 80, 106, 0.5); }
+    #editorFoot #skipEditBtnTop {
+      margin: 0; padding: 6px; background: none; border: none; color: #9a8480; font: 800 12px 'Nunito Sans', sans-serif; cursor: pointer;
+    }
+    #editorFoot #skipEditBtnTop:hover { color: var(--accent); text-decoration: underline; }
 
     @media (min-width: 768px) {
-      /* Desktop: kepala tab melayang di atas dengan kaca buram agar menyatu dengan kertas di belakangnya */
-      #editorHead { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+      #editPhotoScreen aside.editor-sheet { max-height: calc(100vh - 150px); align-self: flex-start; }
     }
     @media (max-width: 767px) {
-      #editorHead { background: rgba(251, 249, 245, 0.98) !important; padding-top: 2px; }
-      .editor-quick-save { margin-bottom: 4px; }
+      /* Di HP panel menjadi lembar di bawah layar agar foto tetap terlihat saat mengedit */
+      #editPhotoScreen aside.editor-sheet {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 160; width: 100%; max-height: 52vh;
+        border-radius: 22px 22px 0 0; border-bottom: none; box-shadow: 0 -12px 34px rgba(60, 40, 30, 0.22);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+      #editPhotoScreen aside.editor-sheet.collapsed { max-height: none; }
+      #editPhotoScreen aside.editor-sheet.collapsed #editorBody,
+      #editPhotoScreen aside.editor-sheet.collapsed #editorFoot { display: none; }
+      .sheet-handle {
+        display: block; box-sizing: content-box; width: 56px; height: 5px; padding: 8px 0; margin: 0 auto;
+        background-color: #d9c4bd; background-clip: content-box; cursor: pointer;
+      }
+      #editorHead { padding-top: 0; }
+      .editor-quick-save { display: flex; }
+      #editorFoot { flex-direction: row; align-items: center; padding: 10px 14px 12px; }
+      #editorFoot #savePhotoBtn { flex: 1; padding: 11px 12px; font-size: 13px; }
+      #editorFoot #skipEditBtnTop { flex: 0 0 auto; }
+      #editPhotoScreen main { padding-bottom: 58vh !important; }
     }
+
+    /* 5. Kanvas editor: sentuhan di area kosong tetap bisa men-scroll halaman */
+    #editCanvas { touch-action: pan-y !important; }
 
     /* 8. Pratinjau foto: kertas di atas meja dengan bayangan berlapis, tanpa bingkai putih ganda */
     #editPhotoScreen #photoStrip { border: 0 !important; background: transparent !important; box-shadow: none !important; }
@@ -5108,15 +5173,6 @@ function safeSetup(fn) {
       border-radius: 2px;
       box-shadow: 0 1px 1px rgba(60, 40, 30, 0.18), 0 6px 10px rgba(60, 40, 30, 0.14), 0 22px 34px rgba(60, 40, 30, 0.18);
     }
-
-    /* 9. Pemilih warna bebas berbentuk bulat seperti swatch lainnya */
-    .pc-colorpick {
-      -webkit-appearance: none; appearance: none; width: 26px; height: 26px; padding: 0; border-radius: 9999px;
-      border: 2px solid #ffffff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18); overflow: hidden; background: none;
-    }
-    .pc-colorpick::-webkit-color-swatch-wrapper { padding: 0; }
-    .pc-colorpick::-webkit-color-swatch { border: none; border-radius: 9999px; }
-    .pc-colorpick::-moz-color-swatch { border: none; border-radius: 9999px; }
   `;
   document.head.appendChild(style);
 })();
