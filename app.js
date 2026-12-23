@@ -1,12 +1,16 @@
-import {
-  FilesetResolver,
-  HandLandmarker,
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+// MediaPipe dimuat saat dibutuhkan, agar UI tetap berfungsi walau CDN lambat atau gagal
+let FilesetResolver, HandLandmarker;
+async function loadMediaPipe() {
+  if (HandLandmarker) return;
+  ({ FilesetResolver, HandLandmarker } = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14"));
+}
 
 // [MOBILE] Deteksi perangkat sentuh/HP
 const IS_MOBILE =
   /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ||
   matchMedia("(pointer: coarse)").matches;
+// Dipakai CSS untuk menyembunyikan pengaturan rasio frame di PC (ukuran frame ditentukan gestur)
+document.documentElement.classList.toggle("is-desktop", !IS_MOBILE);
 
 const LM = {
   WRIST: 0,
@@ -24,8 +28,16 @@ const LM = {
 const PINCH_THRESHOLD = 0.055;
 const FRAME_PADDING = 28;
 const FREEZE_HOLD_MS = 250;
-// [MOBILE] waktu lebih lama di HP agar sempat mundur dari layar setelah menekan tombol
-const COUNTDOWN_SECONDS = IS_MOBILE ? 5 : 3;
+// Hitung mundur sebelum foto diambil (detik); sama di komputer dan HP
+let COUNTDOWN_SECONDS = 3;
+const TAP_CAPTURE_ASPECT_RATIOS = {
+  '1:1': 1,
+  '4:3': 4 / 3,
+  '3:4': 3 / 4,
+  '16:9': 16 / 9,
+  '9:16': 9 / 16,
+};
+let tapCaptureRatio = '3:4';
 const FIST_HOLD_FRAMES = 12;
 // [MOBILE] area snap lebih longgar di HP
 const SNAP_DISTANCE_RATIO = IS_MOBILE ? 0.6 : 0.45;
@@ -48,6 +60,19 @@ const HAND_CONNECTIONS = [
 const videoEl = document.getElementById("webcam");
 const canvas = document.getElementById("sceneCanvas");
 const ctx = canvas.getContext("2d", { willReadFrequently: true });
+const cameraFlipBtn = document.getElementById("cameraFlipBtn");
+const cameraFlashBtn = document.getElementById("cameraFlashBtn");
+const cameraSettingsBtn = document.getElementById("cameraSettingsBtn");
+const cameraSettingsPanel = document.getElementById("cameraSettingsPanel");
+const cameraSettingsStatus = document.getElementById("cameraSettingsStatus");
+const cameraCompositionGuide = document.getElementById("cameraCompositionGuide");
+const cameraMobileControls = document.getElementById("cameraMobileControls");
+const cameraFilterPanel = document.getElementById("cameraFilterPanel");
+const cameraFilterToggleBtn = document.getElementById("cameraFilterToggleBtn");
+const cameraLastPhotoBtn = document.getElementById("cameraLastPhotoBtn");
+const cameraLastPhotoThumb = document.getElementById("cameraLastPhotoThumb");
+const lastPhotoPreview = document.getElementById("lastPhotoPreview");
+const lastPhotoPreviewImage = document.getElementById("lastPhotoPreviewImage");
 
 const statusDot = document.getElementById("statusDot");
 const statusText = document.getElementById("statusText");
@@ -87,6 +112,18 @@ const shatter = {
 
 let STRIP_MAX_PHOTOS = 3;
 const galleryEntries = [];
+let cameraGuideMode = "grid";
+let cameraFlashMode = "auto";
+let cameraResolutionMode = "standard";
+let cameraResolutionPresets = null;
+let cameraFilterExpanded = true;
+let cameraFilterPreviewUpdatedAt = 0;
+let pendingGalleryFiles = [];
+let galleryPuzzleQueue = [];
+let galleryPuzzleMode = false;
+let galleryPuzzleTotal = 0;
+let galleryPuzzleCompleted = 0;
+const galleryPuzzleActionBtn = document.getElementById("galleryPuzzleActionBtn");
 
 function addToGallery(snapshotCanvas) {
   if (galleryEntries.length >= STRIP_MAX_PHOTOS) return;
@@ -96,6 +133,7 @@ function addToGallery(snapshotCanvas) {
   renderGalleryThumb(snapshotCanvas, galleryEntries.length);
   galleryCount.textContent = `${galleryEntries.length} / ${STRIP_MAX_PHOTOS}`;
   if (galleryEmpty) galleryEmpty.style.display = "none";
+  updateLastPhotoPreview();
 
   if (galleryEntries.length >= STRIP_MAX_PHOTOS) {
     showStripComplete();
@@ -229,6 +267,12 @@ function resetEverything() {
   clearSessionGallery();
   galleryStrip.innerHTML = "";
   galleryCount.textContent = `0 / ${STRIP_MAX_PHOTOS}`;
+  updateLastPhotoPreview();
+  if (galleryImportStatus) {
+    galleryImportStatus.textContent = "";
+    galleryImportStatus.classList.remove("is-error");
+  }
+  updateGalleryImportHint();
   if (galleryEmpty) {
     galleryEmpty.style.display = "block";
     galleryStrip.appendChild(galleryEmpty);
@@ -259,11 +303,117 @@ function renderGalleryThumb(snapshotCanvas, index) {
   galleryStrip.insertBefore(print, galleryStrip.firstChild);
 }
 
+function updateLastPhotoPreview() {
+  const latest = galleryEntries[galleryEntries.length - 1];
+  if (!latest) {
+    cameraLastPhotoThumb?.removeAttribute("src");
+    if (cameraLastPhotoThumb) cameraLastPhotoThumb.hidden = true;
+    if (lastPhotoPreviewImage) lastPhotoPreviewImage.removeAttribute("src");
+    if (cameraLastPhotoBtn) {
+      cameraLastPhotoBtn.setAttribute("aria-label", "No saved photos yet");
+      cameraLastPhotoBtn.title = "Finish a puzzle to save its photo here";
+    }
+    return;
+  }
+
+  const previewUrl = latest.canvas.toDataURL("image/jpeg", 0.82);
+  if (cameraLastPhotoThumb) {
+    cameraLastPhotoThumb.src = previewUrl;
+    cameraLastPhotoThumb.hidden = false;
+  }
+  if (lastPhotoPreviewImage) lastPhotoPreviewImage.src = previewUrl;
+  if (cameraLastPhotoBtn) {
+    cameraLastPhotoBtn.setAttribute("aria-label", "View last saved photo");
+    cameraLastPhotoBtn.title = "Preview the most recent photo in your strip";
+  }
+}
+
+function renderGalleryEntries() {
+  if (!galleryStrip) return;
+  galleryStrip.innerHTML = "";
+  if (!galleryEntries.length) {
+    if (galleryEmpty) {
+      galleryEmpty.style.display = "block";
+      galleryStrip.appendChild(galleryEmpty);
+    }
+    if (galleryCount) galleryCount.textContent = `0 / ${STRIP_MAX_PHOTOS}`;
+    updateLastPhotoPreview();
+    return;
+  }
+
+  galleryEntries.forEach((entry, index) => renderGalleryThumb(entry.canvas, index + 1));
+  if (galleryCount) galleryCount.textContent = `${galleryEntries.length} / ${STRIP_MAX_PHOTOS}`;
+  if (galleryEmpty) galleryEmpty.style.display = "none";
+  updateLastPhotoPreview();
+}
+
+function openLastPhotoPreview() {
+  const hasPhoto = galleryEntries.length > 0;
+  const preview = document.getElementById("lastPhotoPreview");
+  if (!preview) return;
+  const emptyMessage = document.getElementById("lastPhotoPreviewEmpty");
+  const reuseButton = document.getElementById("lastPhotoReuseBtn");
+  const deleteButton = document.getElementById("lastPhotoDeleteBtn");
+  if (lastPhotoPreviewImage) lastPhotoPreviewImage.hidden = !hasPhoto;
+  if (emptyMessage) emptyMessage.hidden = hasPhoto;
+  if (reuseButton) reuseButton.hidden = !hasPhoto || isStripFull();
+  if (deleteButton) deleteButton.hidden = !hasPhoto;
+  preview.hidden = false;
+  document.getElementById("lastPhotoCloseBtn")?.focus();
+}
+
+function closeLastPhotoPreview() {
+  if (lastPhotoPreview) lastPhotoPreview.hidden = true;
+}
+
+function replayLastPhoto() {
+  const latest = galleryEntries[galleryEntries.length - 1];
+  if (!latest || appState !== "tracking" || isStripFull() || galleryPuzzleMode) return;
+
+  const visible = getVisibleCanvasRect();
+  const aspect = latest.canvas.width / latest.canvas.height;
+  let width = visible.w * 0.82;
+  let height = width / aspect;
+  if (height > visible.h * 0.66) {
+    height = visible.h * 0.66;
+    width = height * aspect;
+  }
+  const box = {
+    x: Math.round(visible.x + (visible.w - width) / 2),
+    y: Math.round(visible.y + (visible.h - height) / 2),
+    width: Math.max(GRID, Math.round(width)),
+    height: Math.max(GRID, Math.round(height)),
+  };
+  const puzzleCanvas = document.createElement("canvas");
+  puzzleCanvas.width = box.width;
+  puzzleCanvas.height = box.height;
+  const puzzleContext = puzzleCanvas.getContext("2d");
+  puzzleContext.imageSmoothingQuality = "high";
+  puzzleContext.drawImage(latest.canvas, 0, 0, box.width, box.height);
+  closeLastPhotoPreview();
+  preparePuzzleFromCanvas(puzzleCanvas, box);
+}
+
+function deleteLastPhoto() {
+  if (!galleryEntries.length) return;
+  const confirmed = window.confirm("Delete the most recent photo from your photo strip?");
+  if (!confirmed) return;
+
+  galleryEntries.pop();
+  saveSessionGallery();
+  renderGalleryEntries();
+  hideStripComplete();
+  updateStripDownloadAvailability();
+  updateGalleryImportHint();
+  closeLastPhotoPreview();
+}
+
 function resetPuzzleOnly() {
   puzzle.boardBox = null;
   puzzle.pieces = [];
   puzzle.solved = false;
   puzzle.fullPhotoboothCanvas = null;
+  if (galleryPuzzleActionBtn) galleryPuzzleActionBtn.classList.remove("is-visible");
   appState = "tracking";
   countdown.active = false;
   drag.activeHand = null;
@@ -285,6 +435,16 @@ function fitCanvasToWindow() {
 
 window.addEventListener("resize", fitCanvasToWindow);
 
+let cameraFacingMode = "user";
+let cameraSwitchInProgress = false;
+
+function stopCameraStream() {
+  const stream = videoEl.srcObject;
+  if (!stream) return;
+  stream.getTracks().forEach((track) => track.stop());
+  videoEl.srcObject = null;
+}
+
 async function initWebcam() {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("This browser does not support camera access (getUserMedia).");
@@ -294,7 +454,7 @@ async function initWebcam() {
     video: {
       width: { ideal: isMobile ? 1280 : 1920 },
       height: { ideal: isMobile ? 720 : 1080 },
-      facingMode: "user"
+      facingMode: cameraFacingMode
     },
     audio: false,
   });
@@ -307,9 +467,212 @@ async function initWebcam() {
     };
   });
 
-  canvas.width = videoEl.videoWidth;
-  canvas.height = videoEl.videoHeight;
-  fitCanvasToWindow();
+  if (!galleryPuzzleMode) {
+    canvas.width = videoEl.videoWidth;
+    canvas.height = videoEl.videoHeight;
+    fitCanvasToWindow();
+  }
+  cameraResolutionMode = "standard";
+  syncCameraCapabilities();
+  updateCameraFilterPreviews(true);
+}
+
+function getActiveVideoTrack() {
+  return videoEl.srcObject?.getVideoTracks?.()[0] || null;
+}
+
+function setCameraSettingsMessage(message, isError = false) {
+  if (!cameraSettingsStatus) return;
+  cameraSettingsStatus.textContent = message;
+  cameraSettingsStatus.classList.toggle("is-error", isError);
+}
+
+function syncCameraCapabilities() {
+  const track = getActiveVideoTrack();
+  const capabilities = track?.getCapabilities?.() || {};
+  const settings = track?.getSettings?.() || {};
+  const isRearCamera = settings.facingMode === "environment" || cameraFacingMode === "environment";
+
+  if (cameraFlashBtn) {
+    const hasTorch = IS_MOBILE && isRearCamera && capabilities.torch === true;
+    cameraFlashBtn.hidden = !hasTorch;
+    if (!hasTorch) cameraFlashMode = "auto";
+    updateFlashButton();
+  }
+
+  const resolutionSection = document.getElementById("cameraResolutionSection");
+  const resolutionOptions = document.getElementById("cameraResolutionOptions");
+  const resolutionReadout = document.getElementById("cameraResolutionReadout");
+  const widthRange = capabilities.width;
+  const heightRange = capabilities.height;
+  if (
+    resolutionSection && resolutionOptions && resolutionReadout &&
+    Number.isFinite(widthRange?.max) && Number.isFinite(heightRange?.max)
+  ) {
+    const clamp = (value, range) => Math.max(range.min || 1, Math.min(value, range.max));
+    const standard = {
+      width: clamp(1280, widthRange),
+      height: clamp(720, heightRange),
+    };
+    const high = { width: widthRange.max, height: heightRange.max };
+    const highIsDifferent =
+      high.width > standard.width * 1.1 || high.height > standard.height * 1.1;
+
+    cameraResolutionPresets = { standard, high };
+    resolutionSection.hidden = false;
+    const highButton = resolutionOptions.querySelector('[data-camera-resolution="high"]');
+    if (highButton) highButton.hidden = !highIsDifferent;
+    const activeMode = cameraResolutionMode === "high" && highIsDifferent ? "high" : "standard";
+    cameraResolutionMode = activeMode;
+    updateResolutionButtons(activeMode);
+    resolutionReadout.textContent = `Current: ${settings.width || standard.width} × ${settings.height || standard.height}`;
+  } else {
+    cameraResolutionPresets = null;
+    if (resolutionSection) resolutionSection.hidden = true;
+  }
+
+  const exposureSection = document.getElementById("cameraExposureSection");
+  const exposureSlider = document.getElementById("cameraExposureSlider");
+  const exposureValue = document.getElementById("cameraExposureValue");
+  const exposureRange = capabilities.exposureCompensation;
+  if (
+    exposureSection && exposureSlider && exposureValue &&
+    Number.isFinite(exposureRange?.min) && Number.isFinite(exposureRange?.max)
+  ) {
+    exposureSection.hidden = false;
+    exposureSlider.min = String(exposureRange.min);
+    exposureSlider.max = String(exposureRange.max);
+    exposureSlider.step = String(exposureRange.step || 0.1);
+    const currentExposure = settings.exposureCompensation;
+    exposureSlider.value = String(Number.isFinite(currentExposure) ? currentExposure : 0);
+    exposureValue.value = exposureSlider.value;
+    exposureValue.textContent = exposureSlider.value;
+  } else if (exposureSection) {
+    exposureSection.hidden = true;
+  }
+}
+
+function updateFlashButton() {
+  if (!cameraFlashBtn) return;
+  const label = document.getElementById("cameraFlashLabel");
+  const icon = cameraFlashBtn.querySelector(".material-symbols-outlined");
+  const flashLabels = {
+    auto: ["Auto", "flash_auto"],
+    on: ["On", "flash_on"],
+    off: ["Off", "flash_off"],
+  };
+  const [text, iconName] = flashLabels[cameraFlashMode];
+  if (label) label.textContent = text;
+  if (icon) icon.textContent = iconName;
+  cameraFlashBtn.setAttribute("aria-label", `Flash ${text.toLowerCase()}`);
+  cameraFlashBtn.setAttribute("aria-pressed", String(cameraFlashMode === "on"));
+}
+
+async function cycleFlashMode() {
+  const track = getActiveVideoTrack();
+  if (!track || cameraFacingMode !== "environment") return;
+  const modes = ["auto", "on", "off"];
+  const previousMode = cameraFlashMode;
+  const nextMode = modes[(modes.indexOf(previousMode) + 1) % modes.length];
+  try {
+    await track.applyConstraints({ advanced: [{ torch: nextMode === "on" }] });
+    cameraFlashMode = nextMode;
+    updateFlashButton();
+    setCameraSettingsMessage(
+      nextMode === "auto"
+        ? "Auto leaves flash behavior to the camera; some browsers do not trigger a flash."
+        : `Torch ${nextMode === "on" ? "on" : "off"}.`
+    );
+  } catch (error) {
+    cameraFlashMode = previousMode;
+    updateFlashButton();
+    setCameraSettingsMessage(`Could not change flash: ${error.message}`, true);
+  }
+}
+
+function turnOffTorchAfterCapture() {
+  if (cameraFlashMode !== "on") return;
+  const track = getActiveVideoTrack();
+  cameraFlashMode = "off";
+  updateFlashButton();
+  track?.applyConstraints({ advanced: [{ torch: false }] }).catch((error) => {
+    showError(`Could not turn off the camera torch: ${error.message}`);
+  });
+}
+
+function updateResolutionButtons(mode) {
+  document.querySelectorAll("[data-camera-resolution]").forEach((button) => {
+    const selected = button.dataset.cameraResolution === mode;
+    button.setAttribute("aria-pressed", String(selected));
+  });
+}
+
+async function setCameraResolution(mode) {
+  const track = getActiveVideoTrack();
+  const preset = cameraResolutionPresets?.[mode];
+  if (!track || !preset) return;
+  const previousMode = cameraResolutionMode;
+  try {
+    await track.applyConstraints({
+      width: { ideal: preset.width },
+      height: { ideal: preset.height },
+    });
+    cameraResolutionMode = mode;
+    updateResolutionButtons(mode);
+    const settings = track.getSettings?.() || {};
+    if (Number.isFinite(settings.width) && Number.isFinite(settings.height)) {
+      canvas.width = settings.width;
+      canvas.height = settings.height;
+      fitCanvasToWindow();
+    }
+    const readout = document.getElementById("cameraResolutionReadout");
+    if (readout) {
+      readout.textContent = `Using ${settings.width || preset.width} × ${settings.height || preset.height}`;
+    }
+    setCameraSettingsMessage("");
+  } catch (error) {
+    cameraResolutionMode = previousMode;
+    updateResolutionButtons(previousMode);
+    setCameraSettingsMessage(`Could not change resolution: ${error.message}`, true);
+  }
+}
+
+async function switchCamera() {
+  if (!IS_MOBILE || appState !== "tracking" || cameraSwitchInProgress || !videoEl.srcObject) return;
+
+  const previousFacingMode = cameraFacingMode;
+  const currentStream = videoEl.srcObject;
+  cameraSwitchInProgress = true;
+  cameraFlipBtn.disabled = true;
+  statusText.textContent = "switching camera…";
+  currentStream.getTracks().forEach((track) => track.stop());
+  videoEl.srcObject = null;
+  cameraFacingMode = previousFacingMode === "user" ? "environment" : "user";
+
+  try {
+    await initWebcam();
+    const activeTrack = videoEl.srcObject?.getVideoTracks()[0];
+    const activeFacingMode = activeTrack?.getSettings?.().facingMode;
+    if (activeFacingMode && activeFacingMode !== cameraFacingMode) {
+      throw new Error("The requested camera is not available on this device.");
+    }
+    statusText.textContent = cameraFacingMode === "user" ? "front camera" : "back camera";
+  } catch (switchError) {
+    stopCameraStream();
+    cameraFacingMode = previousFacingMode;
+
+    try {
+      await initWebcam();
+      showError(`Could not switch camera: ${switchError.message}`);
+      statusText.textContent = "camera switch failed";
+    } catch (restoreError) {
+      showError(`Could not switch camera or restore the previous camera: ${restoreError.message}`);
+      statusText.textContent = "camera unavailable";
+    }
+  } finally {
+    cameraSwitchInProgress = false;
+    cameraFlipBtn.disabled = false;
+  }
 }
 
 function withTimeout(promise, ms, timeoutMessage) {
@@ -327,6 +690,7 @@ function initHandLandmarker() {
     handLandmarkerPreloadPromise = (async () => {
       let vision;
       try {
+        await withTimeout(loadMediaPipe(), LOAD_TIMEOUT_MS, "Timeout loading MediaPipe library.");
         vision = await withTimeout(
           FilesetResolver.forVisionTasks(
             "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
@@ -419,6 +783,7 @@ async function fallbackToCPU() {
       console.log("[PuzzleCam] Discarding broken WebGL landmarker instance without calling close() to prevent deadlocks.");
     }
 
+    await withTimeout(loadMediaPipe(), LOAD_TIMEOUT_MS, "Timeout loading MediaPipe library.");
     const vision = visionInstance || await withTimeout(
       FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
@@ -507,7 +872,7 @@ function toPixel(landmarkNorm) {
 }
 
 function mirrorLandmarkX(landmark) {
-  return { x: 1 - landmark.x, y: landmark.y };
+  return { x: cameraFacingMode === "user" ? 1 - landmark.x : landmark.x, y: landmark.y };
 }
 
 function computeHandFrame(indexTipA, indexTipB) {
@@ -584,18 +949,6 @@ function gaussianNoise(std) {
   return z0 * std;
 }
 
-function applyPhotoboothEffect(imageData) {
-  const d = imageData.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    let v = gray * PHOTOBOOTH_CONTRAST_ALPHA + PHOTOBOOTH_BRIGHTNESS_BETA;
-    v += gaussianNoise(PHOTOBOOTH_NOISE_STD);
-    v = Math.max(0, Math.min(255, v));
-    d[i] = d[i + 1] = d[i + 2] = v;
-  }
-  return imageData;
-}
-
 function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -604,48 +957,24 @@ function shuffle(arr) {
   return arr;
 }
 
-function finishCountdownAndCapture(box) {
-  countdown.active = false;
-
-  const mirroredFrame = document.createElement("canvas");
-  mirroredFrame.width = canvas.width;
-  mirroredFrame.height = canvas.height;
-  const mirroredCtx = mirroredFrame.getContext("2d");
-  mirroredCtx.save();
-  mirroredCtx.translate(mirroredFrame.width, 0);
-  mirroredCtx.scale(-1, 1);
-  mirroredCtx.filter = getFilterString(); // APPLY FILTER TO THE SNAPSHOT
-  mirroredCtx.drawImage(videoEl, 0, 0, mirroredFrame.width, mirroredFrame.height);
-  mirroredCtx.filter = 'none'; // RESET
-  mirroredCtx.restore();
-
-  const cropCanvas = document.createElement("canvas");
-  cropCanvas.width = Math.max(1, Math.round(box.width));
-  cropCanvas.height = Math.max(1, Math.round(box.height));
-  const cropCtx = cropCanvas.getContext("2d");
-  cropCtx.drawImage(
-    mirroredFrame,
-    box.x, box.y, box.width, box.height,
-    0, 0, cropCanvas.width, cropCanvas.height
-  );
-
-  puzzle.fullPhotoboothCanvas = cropCanvas;
-
-  const tileW = Math.floor(cropCanvas.width / GRID);
-  const tileH = Math.floor(cropCanvas.height / GRID);
+function preparePuzzleFromCanvas(sourceCanvas, box) {
+  const tileW = Math.floor(sourceCanvas.width / GRID);
+  const tileH = Math.floor(sourceCanvas.height / GRID);
   const pieces = [];
 
   for (let row = 0; row < GRID; row++) {
     for (let col = 0; col < GRID; col++) {
       const sx = col * tileW;
       const sy = row * tileH;
-      const w = col === GRID - 1 ? cropCanvas.width - sx : tileW;
-      const h = row === GRID - 1 ? cropCanvas.height - sy : tileH;
+      const w = col === GRID - 1 ? sourceCanvas.width - sx : tileW;
+      const h = row === GRID - 1 ? sourceCanvas.height - sy : tileH;
 
       const pieceCanvas = document.createElement("canvas");
       pieceCanvas.width = w;
       pieceCanvas.height = h;
-      pieceCanvas.getContext("2d").drawImage(cropCanvas, sx, sy, w, h, 0, 0, w, h);
+      const pieceContext = pieceCanvas.getContext("2d");
+      pieceContext.imageSmoothingQuality = "high";
+      pieceContext.drawImage(sourceCanvas, sx, sy, w, h, 0, 0, w, h);
 
       pieces.push({
         row, col,
@@ -674,14 +1003,47 @@ function finishCountdownAndCapture(box) {
     }
   });
 
+  puzzle.fullPhotoboothCanvas = sourceCanvas;
   puzzle.boardBox = box;
   puzzle.pieces = pieces;
   puzzle.tileW = tileW;
   puzzle.tileH = tileH;
-  puzzle.solved = pieces.every((p) => p.placed);
+  puzzle.solved = pieces.every((piece) => piece.placed);
   appState = "puzzle";
   fistHoldCounter = 0;
   updateProgressBadge();
+}
+
+function finishCountdownAndCapture(box) {
+  countdown.active = false;
+
+  const mirroredFrame = document.createElement("canvas");
+  mirroredFrame.width = canvas.width;
+  mirroredFrame.height = canvas.height;
+  const mirroredCtx = mirroredFrame.getContext("2d");
+  mirroredCtx.save();
+  if (cameraFacingMode === "user") {
+    mirroredCtx.translate(mirroredFrame.width, 0);
+    mirroredCtx.scale(-1, 1);
+  }
+  mirroredCtx.filter = getFilterString(); // APPLY FILTER TO THE SNAPSHOT
+  mirroredCtx.drawImage(videoEl, 0, 0, mirroredFrame.width, mirroredFrame.height);
+  mirroredCtx.filter = 'none'; // RESET
+  mirroredCtx.restore();
+  filterOverlay(mirroredCtx, 0, 0, mirroredFrame.width, mirroredFrame.height, true); // termasuk butiran dan pendar
+
+  const cropCanvas = document.createElement("canvas");
+  cropCanvas.width = Math.max(1, Math.round(box.width));
+  cropCanvas.height = Math.max(1, Math.round(box.height));
+  const cropCtx = cropCanvas.getContext("2d");
+  cropCtx.drawImage(
+    mirroredFrame,
+    box.x, box.y, box.width, box.height,
+    0, 0, cropCanvas.width, cropCanvas.height
+  );
+
+  turnOffTorchAfterCapture();
+  preparePuzzleFromCanvas(cropCanvas, box);
 }
 
 const drag = {
@@ -885,8 +1247,8 @@ function drawBoardAndPieces() {
   ctx.restore();
 
   ctx.save();
-  ctx.strokeStyle = "rgba(245,197,24,0.18)";
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = "rgba(245,197,24,0.45)";
+  ctx.lineWidth = 1.5;
   for (let i = 1; i < GRID; i++) {
     ctx.beginPath();
     ctx.moveTo(box.x + i * puzzle.tileW, box.y);
@@ -908,8 +1270,8 @@ function drawBoardAndPieces() {
       ctx.shadowBlur = 14;
     }
     ctx.drawImage(piece.canvas, piece.x, piece.y, piece.w, piece.h);
-    ctx.strokeStyle = piece.placed ? "#5fae6e" : "rgba(234,229,214,0.5)";
-    ctx.lineWidth = piece.dragging ? 3 : 1.5;
+    ctx.strokeStyle = piece.placed ? "#5fae6e" : "rgba(234,229,214,0.85)";
+    ctx.lineWidth = piece.dragging ? 3 : 2;
     ctx.strokeRect(piece.x, piece.y, piece.w, piece.h);
     ctx.restore();
   }
@@ -931,14 +1293,19 @@ function drawBoardAndPieces() {
 function updateProgressBadge() {
   const puzzleSolvedBanner = document.getElementById("puzzleSolvedBanner");
   if (appState !== "puzzle") {
+    progressBadge.classList.add("hidden");
     progressBadge.classList.remove("visible", "solved");
     puzzleSolvedBanner.classList.add("hidden");
     return;
   }
+  progressBadge.classList.remove("hidden");
   const placedCount = puzzle.pieces.filter((p) => p.placed).length;
   progressText.textContent = `${placedCount} / ${puzzle.pieces.length} pieces placed`;
   progressBadge.classList.add("visible");
   progressBadge.classList.toggle("solved", puzzle.solved);
+  if (galleryPuzzleActionBtn) {
+    galleryPuzzleActionBtn.classList.toggle("is-visible", galleryPuzzleMode && puzzle.solved);
+  }
 
   if (puzzle.solved) {
     puzzleSolvedBanner.classList.remove("hidden");
@@ -949,10 +1316,15 @@ function updateProgressBadge() {
 
 function drawVideoFrame() {
   ctx.save();
-  ctx.translate(canvas.width, 0);
-  ctx.scale(-1, 1);
+  if (cameraFacingMode === "user") {
+    ctx.translate(canvas.width, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.filter = getFilterString();
   ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+  ctx.filter = "none";
   ctx.restore();
+  filterOverlay(ctx, 0, 0, canvas.width, canvas.height, false);
 }
 
 function applyBWInsideBox(box) {
@@ -968,11 +1340,14 @@ function applyBWInsideBox(box) {
   ctx.clip();
 
   ctx.filter = getFilterString();
-  ctx.translate(canvas.width, 0);
-  ctx.scale(-1, 1);
+  if (cameraFacingMode === "user") {
+    ctx.translate(canvas.width, 0);
+    ctx.scale(-1, 1);
+  }
   ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
 
   ctx.restore();
+  filterOverlay(ctx, x, y, w, h, false); // efek ringan untuk tampilan langsung
 }
 
 function drawLiveFrameOverlay(box) {
@@ -1143,7 +1518,21 @@ function finishShatter() {
     shatter.pendingCanvas = null;
   }
 
-  if (appState !== "edit_photo") {
+  if (galleryPuzzleMode && appState !== "edit_photo") {
+    galleryPuzzleCompleted += 1;
+    if (galleryPuzzleQueue.length) {
+      startNextGalleryPuzzle();
+      return;
+    }
+    finishGalleryPuzzleSession();
+    return;
+  }
+
+  if (appState === "edit_photo") {
+    galleryPuzzleMode = false;
+    galleryPuzzleQueue = [];
+    document.getElementById('app').classList.remove('gallery-puzzle-mode');
+  } else {
     resetPuzzleOnly();
   }
 }
@@ -1167,9 +1556,21 @@ function handleFistReset() {
   }
 }
 
+if (galleryPuzzleActionBtn) {
+  galleryPuzzleActionBtn.addEventListener("click", () => {
+    if (!galleryPuzzleMode || !puzzle.solved) return;
+    galleryPuzzleActionBtn.classList.remove("is-visible");
+    handleFistReset();
+  });
+}
+
 let handLandmarker = null;
 let visionInstance = null;
 let fistHoldCounter = 0;
+
+function galleryPuzzleStatusMessage() {
+  return `Photo ${galleryPuzzleCompleted + 1} of ${galleryPuzzleTotal}: drag the pieces into place, then choose Save & Continue.`;
+}
 
 function processResults(result) {
   if (appState === "edit_photo" || appState === "welcome") {
@@ -1216,9 +1617,9 @@ function processResults(result) {
       puzzle.solved = reconcilePlacedState(puzzle.boardBox, puzzle.tileW, puzzle.tileH);
       updateProgressBadge();
       drawBoardAndPieces();
-      statusText.textContent = puzzle.solved
-        ? "puzzle selesai! kepalkan tangan untuk menyimpan"
-        : "susun puzzle menggunakan gestur pinch";
+      statusText.textContent = galleryPuzzleMode
+        ? (puzzle.solved ? "Puzzle solved! Choose Save & Continue or hold a fist to save." : galleryPuzzleStatusMessage())
+        : (puzzle.solved ? "puzzle selesai! kepalkan tangan untuk menyimpan" : "susun puzzle menggunakan gestur pinch");
       return;
     }
 
@@ -1319,11 +1720,13 @@ function processResults(result) {
     drawBoardAndPieces();
     drawHandSkeletonsOverBoard(handsLandmarks, puzzle.boardBox);
 
-    statusText.textContent = puzzle.solved
-      ? (fistHoldCounter > 0
-        ? `menyimpan… tahan kepalan tangan (${fistHoldCounter}/${FIST_HOLD_FRAMES})`
-        : "puzzle selesai! kepalkan tangan untuk menyimpan")
-      : "susun puzzle menggunakan gestur pinch";
+    statusText.textContent = galleryPuzzleMode
+      ? (puzzle.solved ? "Puzzle solved! Choose Save & Continue or hold a fist to save." : galleryPuzzleStatusMessage())
+      : (puzzle.solved
+        ? (fistHoldCounter > 0
+          ? `menyimpan… tahan kepalan tangan (${fistHoldCounter}/${FIST_HOLD_FRAMES})`
+          : "puzzle selesai! kepalkan tangan untuk menyimpan")
+        : "susun puzzle menggunakan gestur pinch");
   }
 }
 
@@ -1332,36 +1735,43 @@ let loopRunning = false;
 let currentLandmarks = [];
 let currentHandedness = [];
 
+function updateHandTracking(nowMs) {
+  if (!handLandmarker) return;
+
+  if (nowMs - lastDetectTime >= 30) {
+    lastDetectTime = nowMs;
+    try {
+      const result = handLandmarker.detectForVideo(videoEl, nowMs);
+      currentLandmarks = result.landmarks || [];
+      currentHandedness = result.handedness || [];
+    } catch (detectErr) {
+      console.error("[PuzzleCam] Detection error:", detectErr);
+      if (detectErr.message && (detectErr.message.includes("activeTexture") || detectErr.message.includes("WebGL"))) {
+        fallbackToCPU();
+      }
+    }
+  }
+
+  processResults({ landmarks: currentLandmarks, handedness: currentHandedness });
+}
+
 function renderLoop() {
   if (!loopRunning) return;
   const activeStates = ["tracking", "countdown", "freeze", "puzzle", "shattering"];
+  const cameraFrameReady = activeStates.includes(appState) && videoEl.srcObject && videoEl.readyState >= 2;
 
-  if (activeStates.includes(appState) && videoEl.readyState >= 2) {
+  if (cameraFrameReady) {
     // Always draw the video frame so the camera preview never freezes
     drawVideoFrame();
-
     if (handLandmarker) {
-      const nowMs = performance.now();
-
-      // Throttle AI detection to ~30 FPS (every 30ms) for ultra smooth mobile performance
-      if (nowMs - lastDetectTime >= 30) {
-        lastDetectTime = nowMs;
-        try {
-          const result = handLandmarker.detectForVideo(videoEl, nowMs);
-          currentLandmarks = result.landmarks || [];
-          currentHandedness = result.handedness || [];
-        } catch (detectErr) {
-          console.error("[PuzzleCam] Detection error:", detectErr);
-          if (detectErr.message && (detectErr.message.includes("activeTexture") || detectErr.message.includes("WebGL"))) {
-            fallbackToCPU();
-          }
-        }
-      }
-
-      // Always run game logic & rendering every frame using the latest landmarks
-      // This prevents the canvas from flickering when the AI detection is throttled
-      processResults({ landmarks: currentLandmarks, handedness: currentHandedness });
+      updateHandTracking(performance.now());
+    } else if (galleryPuzzleMode && appState === "puzzle") {
+      drawBoardAndPieces();
+      updateProgressBadge();
     }
+  } else if (galleryPuzzleMode && appState === "puzzle") {
+    drawBoardAndPieces();
+    updateProgressBadge();
   }
 
   requestAnimationFrame(renderLoop);
@@ -1379,6 +1789,7 @@ function showLoaderError(message) {
 }
 
 function resetLoaderUI() {
+  loadingOverlay.style.display = "";
   loadingOverlay.classList.remove("hidden");
   loaderText.style.color = "";
   loaderText.textContent = "memuat model HandLandmarker…";
@@ -1386,32 +1797,55 @@ function resetLoaderUI() {
   errorBanner.style.display = "none";
 }
 
-async function boot() {
-  resetLoaderUI();
+async function boot({ galleryPuzzle = false } = {}) {
+  if (galleryPuzzle) {
+    loadingOverlay.style.display = "none";
+    errorBanner.style.display = "none";
+  } else {
+    resetLoaderUI();
+  }
 
   let settled = false;
   const watchdogMs = (LOAD_TIMEOUT_MS * 2) + 5000;
   const watchdog = setTimeout(() => {
     if (!settled) {
-      showLoaderError("Loading process took too long. Click try again or check your connection.");
+      if (galleryPuzzle) {
+        showError("Hand tracking took too long to load. You can still drag the pieces with touch or mouse.");
+      } else {
+        showLoaderError("Loading process took too long. Click try again or check your connection.");
+      }
     }
   }, watchdogMs);
 
+  const cancelGalleryBoot = () => {
+    if (!galleryPuzzle || galleryPuzzleMode) return false;
+    stopCameraStream();
+    settled = true;
+    clearTimeout(watchdog);
+    loadingOverlay.style.display = galleryPuzzleMode ? "none" : "";
+    return true;
+  };
+
   try {
+    if (cancelGalleryBoot()) return;
+
     if (!videoEl.srcObject) {
       await initWebcam();
     }
+    if (cancelGalleryBoot()) return;
 
     if (!handLandmarker) {
       handLandmarker = await initHandLandmarker();
     }
+    if (cancelGalleryBoot()) return;
 
     settled = true;
     clearTimeout(watchdog);
     loadingOverlay.classList.add("hidden");
+    loadingOverlay.style.display = galleryPuzzleMode ? "none" : "";
     const progressOverlay = document.getElementById("progressOverlay");
     if (progressOverlay) progressOverlay.style.display = "flex";
-    statusText.textContent = "siap";
+    if (!galleryPuzzleMode) statusText.textContent = "siap";
     setupMobileUI(); // [MOBILE]
 
     if (!loopRunning) {
@@ -1421,12 +1855,16 @@ async function boot() {
   } catch (err) {
     settled = true;
     clearTimeout(watchdog);
-    if (err && err.name === "NotAllowedError") {
-      showLoaderError("Camera permission denied. Enable it in browser settings and click try again.");
-    } else if (err && err.name === "NotFoundError") {
-      showLoaderError("No webcam found.");
+    const message = err && err.name === "NotAllowedError"
+      ? "Camera permission denied. Enable it in browser settings and click try again."
+      : err && err.name === "NotFoundError"
+        ? "No webcam found."
+        : (err && err.message) || "Failed to start application.";
+    if (galleryPuzzleMode) {
+      stopCameraStream();
+      showError(`${message} Hand tracking is unavailable; use touch or mouse to move pieces.`);
     } else {
-      showLoaderError((err && err.message) || "Failed to start application.");
+      showLoaderError(message);
     }
   }
 }
@@ -1453,19 +1891,520 @@ if (resetAllBtn) {
 let selectedFilter = 'none';
 let currentLayout = '3';
 
+// Filter tambahan: Warm Glow diganti Golden Hour (hasilnya mirip), dan 4 filter baru dibuat dengan
+// menyalin tombol yang ada. Dilakukan sebelum tombol dikumpulkan agar handler klik ikut terpasang.
+(function setupExtraFilters() {
+  const first = document.querySelector('.filter-btn');
+  if (!first) return;
+  const container = first.parentElement;
+  const buttons = () => Array.from(container.querySelectorAll('.filter-btn'));
+  const byId = (id) => buttons().find((b) => b.getAttribute('data-filter') === id);
+
+  const warm = byId('warm');
+  if (warm) {
+    warm.setAttribute('data-filter', 'golden');
+    warm.textContent = 'Golden Hour';
+  }
+  const template = byId('bw') || first;
+  [['pastel', 'Pastel Dream'], ['faded', 'Faded Film'], ['noir', 'Noir Booth'], ['glow', 'Dreamy Glow']].forEach(([id, label]) => {
+    if (byId(id)) return;
+    const b = template.cloneNode(true);
+    b.setAttribute('data-filter', id);
+    b.textContent = label;
+    container.appendChild(b);
+  });
+  // Urutan tampil dikelompokkan menurut suasana
+  ['none', 'pastel', 'korean', 'golden', 'faded', 'vintage', 'glow', 'bw', 'noir', 'cool'].forEach((id) => {
+    const b = byId(id);
+    if (b) container.appendChild(b);
+  });
+})();
+
 const filterBtns = document.querySelectorAll('.filter-btn');
-filterBtns.forEach(btn => {
-  btn.addEventListener('click', () => {
-    filterBtns.forEach(b => {
-      b.classList.remove('bg-on-surface-variant', 'text-white', 'border-transparent');
-      b.classList.add('bg-surface-container-highest', 'text-on-surface', 'border-outline/20');
-    });
-    btn.classList.add('bg-on-surface-variant', 'text-white', 'border-transparent');
-    btn.classList.remove('bg-surface-container-highest', 'text-on-surface', 'border-outline/20');
-    selectedFilter = btn.getAttribute('data-filter');
-    scheduleSessionSave();
+const cameraFilterSelect = document.getElementById('cameraFilterSelect');
+const cameraFilterRail = document.getElementById("cameraFilterRail");
+const cameraFilterPreviewCanvases = new Map();
+
+if (cameraFilterRail) {
+  filterBtns.forEach((button) => {
+    const filterId = button.getAttribute("data-filter");
+    const swatch = document.createElement("button");
+    swatch.type = "button";
+    swatch.className = "camera-filter-swatch";
+    swatch.dataset.cameraFilter = filterId;
+    swatch.setAttribute("aria-label", `Use ${button.textContent.trim()} filter`);
+    swatch.setAttribute("aria-pressed", button.getAttribute("aria-pressed") === "true" ? "true" : "false");
+    if (button.getAttribute("aria-pressed") === "true") swatch.classList.add("is-selected");
+    const preview = document.createElement("canvas");
+    preview.className = "camera-filter-preview";
+    preview.width = 96;
+    preview.height = 64;
+    const label = document.createElement("span");
+    label.textContent = button.textContent.trim();
+    swatch.append(preview, label);
+    swatch.addEventListener("click", () => setSelectedFilter(filterId));
+    cameraFilterRail.appendChild(swatch);
+    cameraFilterPreviewCanvases.set(filterId, preview);
+  });
+}
+
+function updateCameraFilterPreviews(force = false) {
+  if (!cameraFilterExpanded || !videoEl.videoWidth || !videoEl.videoHeight) return;
+  const now = performance.now();
+  if (!force && now - cameraFilterPreviewUpdatedAt < 800) return;
+  cameraFilterPreviewUpdatedAt = now;
+
+  cameraFilterPreviewCanvases.forEach((preview, filterId) => {
+    const previewContext = preview.getContext("2d");
+    if (!previewContext) return;
+    previewContext.save();
+    if (cameraFacingMode === "user") {
+      previewContext.translate(preview.width, 0);
+      previewContext.scale(-1, 1);
+    }
+    previewContext.filter = getFilterString(filterId);
+    previewContext.drawImage(videoEl, 0, 0, preview.width, preview.height);
+    previewContext.restore();
+  });
+}
+
+function setCameraFilterExpanded(expanded) {
+  cameraFilterExpanded = expanded;
+  if (cameraFilterPanel) cameraFilterPanel.dataset.expanded = String(expanded);
+  if (cameraFilterRail) cameraFilterRail.hidden = !expanded;
+  if (cameraFilterToggleBtn) {
+    cameraFilterToggleBtn.setAttribute("aria-expanded", String(expanded));
+    cameraFilterToggleBtn.setAttribute("aria-label", expanded ? "Collapse filters" : "Expand filters");
+  }
+  const icon = document.getElementById("cameraFilterToggleIcon");
+  if (icon) icon.textContent = expanded ? "keyboard_arrow_up" : "keyboard_arrow_down";
+  if (expanded) updateCameraFilterPreviews(true);
+}
+
+cameraFilterToggleBtn?.addEventListener("click", () => {
+  setCameraFilterExpanded(!cameraFilterExpanded);
+});
+cameraFilterPanel?.addEventListener("click", (event) => {
+  if (!cameraFilterExpanded && !cameraFilterToggleBtn?.contains(event.target)) {
+    setCameraFilterExpanded(true);
+  }
+});
+setCameraFilterExpanded(cameraFilterExpanded);
+
+function setSelectedFilter(filterId) {
+  const selectedButton = Array.from(filterBtns).find(
+    (button) => button.getAttribute('data-filter') === filterId
+  );
+  if (!selectedButton) return;
+
+  filterBtns.forEach((button) => {
+    button.classList.remove('bg-on-surface-variant', 'text-white', 'border-transparent');
+    button.classList.add('bg-surface-container-highest', 'text-on-surface', 'border-outline/20');
+    button.setAttribute('aria-pressed', 'false');
+  });
+  selectedButton.classList.add('bg-on-surface-variant', 'text-white', 'border-transparent');
+  selectedButton.classList.remove('bg-surface-container-highest', 'text-on-surface', 'border-outline/20');
+  selectedButton.setAttribute('aria-pressed', 'true');
+  selectedFilter = filterId;
+  if (cameraFilterSelect) cameraFilterSelect.value = filterId;
+  updateCameraFilterPreviews(true);
+  document.querySelectorAll(".camera-filter-swatch").forEach((swatch) => {
+    const selected = swatch.dataset.cameraFilter === filterId;
+    swatch.classList.toggle("is-selected", selected);
+    swatch.setAttribute("aria-pressed", String(selected));
+  });
+  if (galleryImportStatus?.textContent) {
+    galleryImportStatus.textContent = "";
+    galleryImportStatus.classList.remove("is-error");
+  }
+  updateSetupSummary();
+  scheduleSessionSave();
+}
+
+function updateSetupSummary() {
+  const selectedGrid = document.querySelector('.grid-btn[aria-pressed="true"]');
+  const selectedLayout = document.querySelector('.layout-btn[aria-pressed="true"]');
+  const selectedFilterButton = document.querySelector('.filter-btn[aria-pressed="true"]');
+  const selectedCountdown = document.querySelector('.countdown-btn[aria-pressed="true"]');
+  const summaryValues = {
+    setupGridValue: `${selectedGrid?.dataset.grid || 3} × ${selectedGrid?.dataset.grid || 3}`,
+    setupLayoutValue: `${selectedLayout?.dataset.layout || 3} PHOTOS`,
+    setupFilterValue: selectedFilterButton?.textContent.trim().toUpperCase() || 'ORIGINAL',
+    setupCountdownValue: `${selectedCountdown?.dataset.countdown || 3} SEC`,
+    setupRatioValue: tapCaptureRatio,
+  };
+
+  Object.entries(summaryValues).forEach(([id, value]) => {
+    const element = document.getElementById(id);
+    if (element) element.textContent = value;
+  });
+
+  // Ringkasan pilihan di kepala tiap bagian lipat
+  const head = (key, text) => {
+    const element = document.querySelector(`[data-head="${key}"]`);
+    if (element) element.textContent = text;
+  };
+  head('1', `${summaryValues.setupGridValue} · ${selectedLayout?.dataset.layout || 3} photos`);
+  head('2', selectedFilterButton?.textContent.trim() || 'Original');
+  head('3', `${selectedCountdown?.dataset.countdown || 3} sec${IS_MOBILE ? ` · ${tapCaptureRatio}` : ''}`);
+}
+
+filterBtns.forEach((btn) => {
+  btn.addEventListener('click', () => setSelectedFilter(btn.getAttribute('data-filter')));
+});
+
+if (cameraFilterSelect) {
+  cameraFilterSelect.addEventListener('change', () => setSelectedFilter(cameraFilterSelect.value));
+}
+
+const countdownBtns = document.querySelectorAll('.countdown-btn');
+function setCountdown(seconds) {
+  if (![3, 5, 10].includes(seconds)) return;
+  COUNTDOWN_SECONDS = seconds;
+  countdownBtns.forEach((option) => {
+    const selected = Number(option.dataset.countdown) === seconds;
+    option.classList.toggle('is-selected', selected);
+    option.setAttribute('aria-pressed', String(selected));
+  });
+  updateSetupSummary();
+  scheduleSessionSave();
+}
+
+countdownBtns.forEach((button) => {
+  button.addEventListener('click', () => {
+    const seconds = Number(button.getAttribute('data-countdown'));
+    setCountdown(seconds);
   });
 });
+
+const captureRatioBtns = document.querySelectorAll('.capture-ratio-btn');
+function setTapCaptureRatio(ratio) {
+  if (!Object.prototype.hasOwnProperty.call(TAP_CAPTURE_ASPECT_RATIOS, ratio)) return;
+  const previousRatio = tapCaptureRatio;
+  tapCaptureRatio = ratio;
+  if (ratio !== previousRatio) {
+    if (ratio === '9:16') setCameraFilterExpanded(false);
+    else if (previousRatio === '9:16') setCameraFilterExpanded(true);
+  }
+  captureRatioBtns.forEach((option) => {
+    const selected = option.dataset.captureRatio === ratio;
+    option.setAttribute('aria-pressed', String(selected));
+    option.classList.toggle('is-selected', selected);
+  });
+  updateSetupSummary();
+  scheduleSessionSave();
+}
+
+captureRatioBtns.forEach((button) => {
+  button.addEventListener('click', () => setTapCaptureRatio(button.dataset.captureRatio));
+});
+
+document.getElementById("cameraSettingsBtn")?.addEventListener("click", () => {
+  if (!IS_MOBILE || appState !== "tracking" || galleryPuzzleMode) return;
+  cameraSettingsPanel.hidden = false;
+  cameraSettingsBtn.setAttribute("aria-expanded", "true");
+  document.getElementById("cameraSettingsCloseBtn")?.focus();
+});
+
+function closeCameraSettings() {
+  if (!cameraSettingsPanel) return;
+  cameraSettingsPanel.hidden = true;
+  cameraSettingsBtn?.setAttribute("aria-expanded", "false");
+}
+
+document.getElementById("cameraSettingsCloseBtn")?.addEventListener("click", closeCameraSettings);
+cameraFlashBtn?.addEventListener("click", cycleFlashMode);
+document.querySelectorAll("[data-camera-resolution]").forEach((button) => {
+  button.addEventListener("click", () => setCameraResolution(button.dataset.cameraResolution));
+});
+
+const cameraExposureSlider = document.getElementById("cameraExposureSlider");
+if (cameraExposureSlider) {
+  cameraExposureSlider.addEventListener("input", () => {
+    const value = document.getElementById("cameraExposureValue");
+    if (value) {
+      value.value = cameraExposureSlider.value;
+      value.textContent = cameraExposureSlider.value;
+    }
+  });
+  cameraExposureSlider.addEventListener("change", async () => {
+    const track = getActiveVideoTrack();
+    if (!track) return;
+    try {
+      await track.applyConstraints({
+        advanced: [{ exposureCompensation: Number(cameraExposureSlider.value) }],
+      });
+      setCameraSettingsMessage("");
+    } catch (error) {
+      setCameraSettingsMessage(`Could not adjust exposure: ${error.message}`, true);
+      syncCameraCapabilities();
+    }
+  });
+}
+
+document.querySelectorAll(".camera-guide-btn").forEach((button) => {
+  button.addEventListener("click", () => {
+    cameraGuideMode = button.dataset.cameraGuide;
+    document.querySelectorAll(".camera-guide-btn").forEach((option) => {
+      const selected = option === button;
+      option.classList.toggle("is-selected", selected);
+      option.setAttribute("aria-pressed", String(selected));
+    });
+    cameraCompositionGuide.dataset.guide = cameraGuideMode;
+    cameraCompositionGuide.hidden = cameraGuideMode === "off" || appState !== "tracking";
+  });
+});
+
+cameraLastPhotoBtn?.addEventListener("click", () => openLastPhotoPreview());
+document.getElementById("lastPhotoCloseBtn")?.addEventListener("click", closeLastPhotoPreview);
+document.getElementById("lastPhotoPreview")?.addEventListener("click", (event) => {
+  if (event.target.id === "lastPhotoPreview") closeLastPhotoPreview();
+});
+document.getElementById("lastPhotoReuseBtn")?.addEventListener("click", replayLastPhoto);
+document.getElementById("lastPhotoDeleteBtn")?.addEventListener("click", deleteLastPhoto);
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  closeCameraSettings();
+  closeLastPhotoPreview();
+});
+
+const galleryImportBtn = document.getElementById('galleryImportBtn');
+const galleryFileInput = document.getElementById('galleryFileInput');
+const galleryImportHint = document.getElementById('galleryImportHint');
+const galleryImportStatus = document.getElementById('galleryImportStatus');
+
+function updateGalleryImportHint() {
+  if (!galleryImportHint) return;
+  const remaining = Math.max(0, STRIP_MAX_PHOTOS - galleryEntries.length);
+  galleryImportHint.textContent = remaining
+    ? `Choose up to ${remaining} photo${remaining === 1 ? '' : 's'}, then solve each or add them directly.`
+    : 'All photo slots are filled. Continue to your scrapbook.';
+}
+
+function loadCanvasFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const imageUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight));
+        const photoCanvas = document.createElement('canvas');
+        photoCanvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        photoCanvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const photoContext = photoCanvas.getContext('2d');
+        if (!photoContext) throw new Error('Could not prepare this image.');
+        photoContext.imageSmoothingQuality = 'high';
+        photoContext.filter = getFilterString();
+        photoContext.drawImage(image, 0, 0, photoCanvas.width, photoCanvas.height);
+        photoContext.filter = 'none';
+        filterOverlay(photoContext, 0, 0, photoCanvas.width, photoCanvas.height, true);
+        resolve(photoCanvas);
+      } catch (error) {
+        reject(error);
+      } finally {
+        URL.revokeObjectURL(imageUrl);
+      }
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(imageUrl);
+      reject(new Error(`Could not read "${file.name}". Please choose another image.`));
+    };
+    image.src = imageUrl;
+  });
+}
+
+async function importGalleryPhotos(playPuzzle) {
+  const files = pendingGalleryFiles;
+  pendingGalleryFiles = [];
+  const choiceScreen = document.getElementById('galleryChoiceScreen');
+  choiceScreen.classList.remove('is-open');
+  const remaining = STRIP_MAX_PHOTOS - galleryEntries.length;
+  if (remaining <= 0) {
+    galleryImportStatus.textContent = 'All photo slots are already filled.';
+    galleryImportStatus.classList.add('is-error');
+    galleryFileInput.value = '';
+    return;
+  }
+
+  const selectedFiles = files.slice(0, remaining);
+  let added = 0;
+  let importError = '';
+  const importedCanvases = [];
+  for (const file of selectedFiles) {
+    if (!file.type.startsWith('image/')) {
+      importError = `"${file.name}" is not an image file.`;
+      break;
+    }
+    try {
+      importedCanvases.push(await loadCanvasFromFile(file));
+    } catch (error) {
+      importError = error.message || 'Could not load the selected image.';
+      break;
+    }
+  }
+
+  galleryFileInput.value = '';
+  if (importError) {
+    galleryImportStatus.classList.add('is-error');
+    galleryImportStatus.textContent = importError;
+    return;
+  }
+
+  galleryImportStatus.textContent = '';
+  galleryImportStatus.classList.remove('is-error');
+  if (playPuzzle) {
+    startGalleryPuzzleSession(importedCanvases);
+    return;
+  }
+
+  importedCanvases.forEach((photo) => {
+    addToGallery(photo);
+    added += 1;
+  });
+  updateGalleryImportHint();
+
+  if (added > 0 && !isStripFull()) {
+    const shotsLeft = STRIP_MAX_PHOTOS - galleryEntries.length;
+    galleryImportStatus.textContent = `${added} photo${added === 1 ? '' : 's'} added. Capture ${shotsLeft} more with your camera.`;
+    openTutorial('start');
+  }
+}
+
+function setGalleryPuzzleCanvasSize() {
+  const stageRect = document.getElementById('stage').getBoundingClientRect();
+  const scale = Math.min(1, 1280 / Math.max(stageRect.width, stageRect.height));
+  canvas.width = Math.max(1, Math.round(stageRect.width * scale));
+  canvas.height = Math.max(1, Math.round(stageRect.height * scale));
+}
+
+function startNextGalleryPuzzle() {
+  const photo = galleryPuzzleQueue.shift();
+  if (!photo) {
+    finishGalleryPuzzleSession();
+    return;
+  }
+
+  setGalleryPuzzleCanvasSize();
+  const aspect = photo.width / photo.height;
+  let boardWidth = canvas.width * 0.84;
+  let boardHeight = boardWidth / aspect;
+  const maxBoardHeight = canvas.height * 0.66;
+  if (boardHeight > maxBoardHeight) {
+    boardHeight = maxBoardHeight;
+    boardWidth = boardHeight * aspect;
+  }
+
+  const box = {
+    x: Math.round((canvas.width - boardWidth) / 2),
+    y: Math.round((canvas.height - boardHeight) / 2),
+    width: Math.max(GRID, Math.round(boardWidth)),
+    height: Math.max(GRID, Math.round(boardHeight)),
+  };
+  const puzzleCanvas = document.createElement('canvas');
+  puzzleCanvas.width = box.width;
+  puzzleCanvas.height = box.height;
+  const puzzleContext = puzzleCanvas.getContext('2d');
+  puzzleContext.imageSmoothingQuality = 'high';
+  puzzleContext.drawImage(photo, 0, 0, box.width, box.height);
+  preparePuzzleFromCanvas(puzzleCanvas, box);
+
+  statusText.textContent = galleryPuzzleStatusMessage();
+  if (galleryPuzzleActionBtn) galleryPuzzleActionBtn.classList.remove('is-visible');
+}
+
+function startGalleryPuzzleSession(photos) {
+  if (!photos.length) return;
+  galleryPuzzleQueue = photos.slice();
+  galleryPuzzleTotal = photos.length;
+  galleryPuzzleCompleted = 0;
+  galleryPuzzleMode = true;
+  document.getElementById('app').classList.add('gallery-puzzle-mode');
+
+  if (window.navigateToScreen) {
+    window.navigateToScreen('app');
+  } else {
+    document.getElementById('welcomeScreen').style.display = 'none';
+    document.getElementById('app').style.display = 'flex';
+  }
+
+  loadingOverlay.style.display = 'none';
+  errorBanner.style.display = 'none';
+  const progressOverlay = document.getElementById('progressOverlay');
+  if (progressOverlay) progressOverlay.style.display = 'flex';
+  setupMobileUI();
+  startNextGalleryPuzzle();
+
+  if (!loopRunning) {
+    loopRunning = true;
+    requestAnimationFrame(renderLoop);
+  }
+  boot({ galleryPuzzle: true });
+}
+
+function finishGalleryPuzzleSession() {
+  const added = galleryPuzzleCompleted;
+  galleryPuzzleMode = false;
+  galleryPuzzleQueue = [];
+  document.getElementById('app').classList.remove('gallery-puzzle-mode');
+  if (galleryPuzzleActionBtn) galleryPuzzleActionBtn.classList.remove('is-visible');
+  resetPuzzleOnly();
+  if (window.navigateToScreen) {
+    window.navigateToScreen('welcomeScreen');
+  } else {
+    document.getElementById('app').style.display = 'none';
+    document.getElementById('welcomeScreen').style.display = 'flex';
+    window.onScreenChange?.('welcomeScreen');
+  }
+
+  const remaining = Math.max(0, STRIP_MAX_PHOTOS - galleryEntries.length);
+  galleryImportStatus.textContent = isStripFull()
+    ? `${added} gallery photo${added === 1 ? '' : 's'} solved. Your strip is ready!`
+    : `${added} gallery photo${added === 1 ? '' : 's'} solved. Capture ${remaining} more with your camera.`;
+  updateGalleryImportHint();
+}
+
+if (galleryImportBtn && galleryFileInput) {
+  galleryImportBtn.addEventListener('click', () => galleryFileInput.click());
+  galleryFileInput.addEventListener('change', () => {
+    const files = Array.from(galleryFileInput.files || []);
+    const remaining = STRIP_MAX_PHOTOS - galleryEntries.length;
+    if (!files.length || remaining <= 0) return;
+
+    pendingGalleryFiles = files.slice(0, remaining);
+    const count = Math.min(files.length, remaining);
+    document.getElementById('galleryChoiceCount').textContent =
+      files.length > remaining
+        ? `${files.length} selected; the first ${count} will be used for this strip.`
+        : `${count} photo${count === 1 ? '' : 's'} selected.`;
+    document.getElementById('galleryChoiceScreen').classList.add('is-open');
+    document.getElementById('galleryPlayPuzzleBtn').focus();
+  });
+}
+
+document.getElementById('galleryPlayPuzzleBtn').addEventListener('click', async () => {
+  await importGalleryPhotos(true);
+});
+
+document.getElementById('galleryUseDirectBtn').addEventListener('click', async () => {
+  await importGalleryPhotos(false);
+});
+
+function closeGalleryChoice() {
+  pendingGalleryFiles = [];
+  galleryFileInput.value = '';
+  document.getElementById('galleryChoiceScreen').classList.remove('is-open');
+}
+
+document.getElementById('galleryChoiceCancelBtn').addEventListener('click', closeGalleryChoice);
+document.getElementById('galleryChoiceScreen').addEventListener('click', (event) => {
+  if (event.target.id === 'galleryChoiceScreen') closeGalleryChoice();
+});
+document.getElementById('galleryChoiceScreen').addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeGalleryChoice();
+});
+
+updateGalleryImportHint();
 
 const gridBtns = document.querySelectorAll('.grid-btn');
 gridBtns.forEach(btn => {
@@ -1473,16 +2412,19 @@ gridBtns.forEach(btn => {
     gridBtns.forEach(b => {
       b.classList.remove('border-primary', 'shadow-lg');
       b.classList.add('border-outline-variant/20', 'shadow-sm');
+      b.setAttribute('aria-pressed', 'false');
       b.querySelector('.active-indicator').classList.add('opacity-0');
       b.querySelector('.active-indicator').classList.remove('opacity-100');
     });
     btn.classList.add('border-primary', 'shadow-lg');
     btn.classList.remove('border-outline-variant/20', 'shadow-sm');
+    btn.setAttribute('aria-pressed', 'true');
     btn.querySelector('.active-indicator').classList.remove('opacity-0');
     btn.querySelector('.active-indicator').classList.add('opacity-100');
     GRID = parseInt(btn.getAttribute('data-grid'));
     SHATTER_COLS = GRID * 2;
     SHATTER_ROWS = GRID * 2;
+    updateSetupSummary();
     scheduleSessionSave();
   });
 });
@@ -1490,53 +2432,228 @@ gridBtns.forEach(btn => {
 const layoutBtns = document.querySelectorAll('.layout-btn');
 layoutBtns.forEach(btn => {
   btn.addEventListener('click', () => {
+    const nextLayout = btn.getAttribute('data-layout');
+    if (nextLayout !== currentLayout && galleryEntries.length > 0) {
+      const confirmed = window.confirm(
+        'Changing the photo layout will remove the photos already selected for this strip. Continue?'
+      );
+      if (!confirmed) return;
+      resetEverything();
+    }
+
     layoutBtns.forEach(b => {
       b.classList.remove('border-primary', 'shadow-lg');
       b.classList.add('border-outline-variant/20', 'shadow-sm');
+      b.setAttribute('aria-pressed', 'false');
       b.querySelector('.active-indicator').classList.add('opacity-0');
       b.querySelector('.active-indicator').classList.remove('opacity-100');
     });
     btn.classList.add('border-primary', 'shadow-lg');
     btn.classList.remove('border-outline-variant/20', 'shadow-sm');
+    btn.setAttribute('aria-pressed', 'true');
     btn.querySelector('.active-indicator').classList.remove('opacity-0');
     btn.querySelector('.active-indicator').classList.add('opacity-100');
-    currentLayout = btn.getAttribute('data-layout');
+    currentLayout = nextLayout;
     STRIP_MAX_PHOTOS = parseInt(currentLayout);
+    updateSetupSummary();
     scheduleSessionSave();
     galleryCount.textContent = `0 / ${STRIP_MAX_PHOTOS}`;
+    updateGalleryImportHint();
   });
 });
 
 // ================= PANDUAN GESTUR TANGAN (popup saat START) =================
 // Popup ini selalu muncul sebelum kamera menyala dan hanya membahas gestur tangan.
 // Cara bermain lengkap (komputer & HP) ada di panduan "Rules" / ikon "?" (lihat openRules).
+const GUIDE_LANGUAGE_STORAGE_KEY = 'memorielle-guide-language';
+const GUIDE_TEXT = {
+  en: {
+    languageLabel: 'Guide language',
+    tutorial: {
+      title: 'Hand Gesture Guide',
+      subtitle: 'Three simple gestures before you begin.',
+      startButton: 'Got it, Start Camera!',
+      infoButton: 'Got it',
+      mobileNote: 'On mobile, gestures are optional. You can also use the buttons and touchscreen. Tap the ? icon for full instructions.',
+      steps: [
+        {
+          title: '1. Capture the Moment',
+          text: 'Make a frame with both index fingers, then pinch with both hands and hold briefly. Your photo is taken after the countdown.',
+        },
+        {
+          title: '2. Assemble the Puzzle',
+          text: 'Pinch a puzzle piece, move it into place, then release your pinch to drop it.',
+        },
+        {
+          title: '3. Save Your Keepsake',
+          text: 'Make a fist and hold briefly to save your finished photo to the gallery.',
+        },
+      ],
+    },
+    rules: {
+      navLabel: 'Rules',
+      openTitle: 'How to play',
+      title: 'How to Play',
+      subtitle: 'From taking photos to saving your keepsake.',
+      closeTitle: 'Close guide',
+      ok: 'Got it',
+      gestureLink: 'Open the hand-gesture guide',
+      desktopLabel: 'Desktop:',
+      mobileLabel: 'Mobile:',
+      tipsTitle: 'Tips:',
+      tips: 'Use good lighting. On desktop, keep both hands clearly visible to the camera. On mobile, prop up your device so your hands are free.',
+      setupTitle: 'Choose your setup',
+      setupBody: 'Choose a photo layout (2, 3, or 4 photos), puzzle size (3 × 3 or 4 × 4), and a countdown duration. You can choose a filter before or during the camera session. Gallery photos can be solved as puzzles or added directly.',
+      captureTitle: 'Capture a photo',
+      captureDesktop: 'Frame your shot with both index fingers, then pinch with both hands and hold briefly.',
+      captureMobile: 'Tap Ambil Foto (Take Photo), then pose during the {seconds}-second countdown.',
+      solveTitle: 'Solve the puzzle',
+      solveIntro: 'Your photo is shuffled into pieces. Correctly placed pieces lock into place with a green outline.',
+      solveDesktop: 'Pinch and drag a piece into place, or drag it with your mouse.',
+      solveMobile: 'Drag the pieces with your finger.',
+      saveTitle: 'Save or retake',
+      saveIntro: 'After solving the puzzle:',
+      saveDesktop: 'Make a fist and hold to save.',
+      saveMobile: 'Tap Simpan (Save).',
+      retakeIntro: 'To take another photo:',
+      retakeDesktop: 'Make a fist before the puzzle is solved.',
+      retakeMobile: 'Tap Ulang (Retake).',
+      repeatTitle: 'Fill the photo strip',
+      repeatBody: (count) => `Repeat steps 2–4 until all ${count} photo slots are filled. On mobile, tap the photo counter at the top to view earlier photos.`,
+      decorateTitle: 'Decorate and save',
+      decorateBody: 'In the editor, use Frame for colors and details, Stickers to add and arrange decorations, and Caption to write a note. Remove stickers with Delete sticker, then select Save Photo to download.',
+    },
+  },
+  id: {
+    languageLabel: 'Bahasa panduan',
+    tutorial: {
+      title: 'Panduan Gestur Tangan',
+      subtitle: 'Pahami tiga gestur sederhana ini sebelum mulai.',
+      startButton: 'Mengerti, Mulai Kamera!',
+      infoButton: 'Mengerti',
+      mobileNote: 'Di HP, gestur bersifat opsional. Kamu juga bisa memakai tombol dan layar sentuh. Ketuk ikon ? untuk panduan lengkap.',
+      steps: [
+        {
+          title: '1. Ambil Momen',
+          text: 'Buat bingkai dengan kedua telunjuk, lalu cubit dengan kedua tangan dan tahan sebentar. Foto diambil setelah hitung mundur.',
+        },
+        {
+          title: '2. Susun Puzzle',
+          text: 'Cubit kepingan puzzle, geser ke posisi yang benar, lalu lepaskan cubitan untuk menaruhnya.',
+        },
+        {
+          title: '3. Simpan Kenangan',
+          text: 'Kepalkan tangan dan tahan sebentar untuk menyimpan hasil foto ke galeri.',
+        },
+      ],
+    },
+    rules: {
+      navLabel: 'Panduan',
+      openTitle: 'Cara bermain',
+      title: 'Cara Bermain',
+      subtitle: 'Dari mengambil foto hingga menyimpan kenangan.',
+      closeTitle: 'Tutup panduan',
+      ok: 'Mengerti',
+      gestureLink: 'Buka panduan gestur tangan',
+      desktopLabel: 'Komputer:',
+      mobileLabel: 'HP:',
+      tipsTitle: 'Tips:',
+      tips: 'Gunakan pencahayaan yang cukup. Di komputer, pastikan kedua tangan terlihat jelas oleh kamera. Di HP, sandarkan perangkat agar tanganmu bebas.',
+      setupTitle: 'Atur sesi',
+      setupBody: 'Pilih layout foto (2, 3, atau 4 foto), ukuran puzzle (3 × 3 atau 4 × 4), dan durasi hitung mundur. Filter bisa dipilih sebelum atau saat kamera aktif. Foto dari galeri bisa disusun sebagai puzzle atau langsung dimasukkan.',
+      captureTitle: 'Ambil foto',
+      captureDesktop: 'Buat bingkai dengan kedua telunjuk, lalu cubit dengan kedua tangan dan tahan sebentar.',
+      captureMobile: 'Ketuk Ambil Foto, lalu bergaya selama hitung mundur {seconds} detik.',
+      solveTitle: 'Susun puzzle',
+      solveIntro: 'Foto diacak menjadi beberapa kepingan. Kepingan yang berada di posisi benar akan terkunci dengan bingkai hijau.',
+      solveDesktop: 'Cubit dan geser kepingan, atau seret menggunakan mouse.',
+      solveMobile: 'Geser kepingan dengan jari.',
+      saveTitle: 'Simpan atau ulangi',
+      saveIntro: 'Setelah puzzle selesai:',
+      saveDesktop: 'Kepalkan tangan dan tahan untuk menyimpan.',
+      saveMobile: 'Ketuk Simpan.',
+      retakeIntro: 'Untuk mengambil foto ulang:',
+      retakeDesktop: 'Kepalkan tangan sebelum puzzle selesai.',
+      retakeMobile: 'Ketuk Ulang.',
+      repeatTitle: 'Penuhi strip foto',
+      repeatBody: (count) => `Ulangi langkah 2–4 sampai semua ${count} slot foto terisi. Di HP, ketuk penghitung foto di bagian atas untuk melihat foto sebelumnya.`,
+      decorateTitle: 'Hias dan simpan',
+      decorateBody: 'Di editor, gunakan Frame untuk warna dan detail, Stickers untuk menambah dan mengatur hiasan, serta Caption untuk menulis catatan. Hapus stiker dengan tombol Delete sticker, lalu tekan Save Photo untuk mengunduh.',
+    },
+  },
+};
+
+let guideLanguage = localStorage.getItem(GUIDE_LANGUAGE_STORAGE_KEY) === 'id' ? 'id' : 'en';
+
+function updateGuideLanguageButtons(root = document) {
+  const copy = GUIDE_TEXT[guideLanguage];
+  root.querySelectorAll('.guide-language-toggle').forEach((toggle) => {
+    toggle.setAttribute('aria-label', copy.languageLabel);
+  });
+  root.querySelectorAll('[data-guide-language]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.guideLanguage === guideLanguage));
+  });
+}
+
+function setGuideLanguage(language) {
+  if (language !== 'en' && language !== 'id') {
+    console.error(`Unsupported guide language: ${language}`);
+    return;
+  }
+
+  guideLanguage = language;
+  localStorage.setItem(GUIDE_LANGUAGE_STORAGE_KEY, guideLanguage);
+  updateGuideLanguageButtons();
+  updateTutorialText();
+
+  const copy = GUIDE_TEXT[guideLanguage];
+  const navLabel = document.getElementById('rulesNavLabel');
+  if (navLabel) navLabel.textContent = copy.rules.navLabel;
+  const navButton = document.getElementById('rulesNavButton');
+  if (navButton) navButton.setAttribute('aria-label', copy.rules.navLabel);
+  document.querySelectorAll('[data-guide-help]').forEach((button) => {
+    button.title = copy.rules.openTitle;
+  });
+
+  if (rulesScreenEl && rulesScreenEl.style.display === 'flex') {
+    renderRulesContent();
+  }
+}
+
 function updateTutorialText() {
   const root = document.getElementById('tutorialScreen');
   if (!root) return;
 
-  const texts = [
-    'Buat bingkai dengan kedua telunjuk, lalu cubit (Pinch) dengan kedua tangan dan tahan sebentar. Foto diambil setelah hitung mundur.',
-    'Cubit (Pinch) kepingan lalu geser tanganmu untuk memindahkannya ke posisi yang benar. Lepas cubitan untuk menaruhnya.',
-    'Kepalkan tangan (Fist) dan tahan sebentar untuk menyimpan hasil karyamu ke galeri.',
-  ];
-
+  const copy = GUIDE_TEXT[guideLanguage].tutorial;
+  root.querySelector('#tutorialTitle').textContent = copy.title;
+  root.querySelector('#tutorialSubtitle').textContent = copy.subtitle;
   root.querySelectorAll('.gap-6 > div').forEach((row, i) => {
-    const p = row.querySelector('p');
-    if (p && texts[i]) p.textContent = texts[i];
+    const step = copy.steps[i];
+    if (!step) return;
+    const heading = row.querySelector('h3');
+    const text = row.querySelector('p');
+    if (heading) heading.textContent = step.title;
+    if (text) text.textContent = step.text;
   });
 
-  // Di HP gestur bersifat opsional: arahkan ke panduan bermain
-  if (IS_MOBILE && !document.getElementById('tutorialMobileNote')) {
+  if (IS_MOBILE) {
     const stepsBox = root.querySelector('.gap-6');
-    if (stepsBox) {
-      const note = document.createElement('p');
+    let note = document.getElementById('tutorialMobileNote');
+    if (!note && stepsBox) {
+      note = document.createElement('p');
       note.id = 'tutorialMobileNote';
       note.style.cssText =
         "margin-top:20px;font:600 12px 'Nunito Sans',sans-serif;color:#504444;opacity:.85;";
-      note.textContent =
-        'Di HP, gestur ini opsional. Kamu juga bisa memakai tombol dan sentuhan layar. Ketuk ikon ? untuk panduan bermain.';
       stepsBox.insertAdjacentElement('afterend', note);
     }
+    if (note) note.textContent = copy.mobileNote;
+  } else {
+    document.getElementById('tutorialMobileNote')?.remove();
+  }
+
+  updateGuideLanguageButtons(root);
+  if (tutorialGotItBtn) {
+    tutorialGotItBtn.textContent = tutorialMode === 'start' ? copy.startButton : copy.infoButton;
   }
 }
 
@@ -1558,10 +2675,12 @@ function startCameraFlow() {
 let tutorialMode = 'start'; // 'start' = lanjut menyalakan kamera, 'info' = hanya membaca
 const tutorialGotItBtn = document.getElementById('tutorialGotItBtn');
 const tutorialScreenEl = document.getElementById('tutorialScreen');
-const tutorialStartLabel = tutorialGotItBtn
-  ? tutorialGotItBtn.textContent.trim()
-  : 'Got it, Start Camera!';
 let rulesScreenEl = null;
+
+document.querySelectorAll('#tutorialLanguageToggle [data-guide-language]').forEach((button) => {
+  button.addEventListener('click', () => setGuideLanguage(button.dataset.guideLanguage));
+});
+setGuideLanguage(guideLanguage);
 
 function isTutorialOpen() {
   const isOpen = (el) => !!el && el.style.display === 'flex';
@@ -1571,9 +2690,6 @@ function isTutorialOpen() {
 function openTutorial(mode) {
   tutorialMode = mode;
   updateTutorialText();
-  if (tutorialGotItBtn) {
-    tutorialGotItBtn.textContent = mode === 'start' ? tutorialStartLabel : 'Mengerti';
-  }
   tutorialScreenEl.style.display = 'flex';
 }
 
@@ -1589,6 +2705,47 @@ if (tutorialGotItBtn) {
       tutorialScreenEl.style.display = 'none';
     }
   });
+}
+
+const cameraBackBtn = document.getElementById('cameraBackBtn');
+if (cameraBackBtn) {
+  cameraBackBtn.addEventListener('click', () => {
+    if (galleryPuzzleMode) {
+      const confirmed = window.confirm(
+        'Leave the gallery puzzle? The current photo and any remaining selected photos will not be added.'
+      );
+      if (!confirmed) return;
+      galleryPuzzleMode = false;
+      galleryPuzzleQueue = [];
+      document.getElementById('app').classList.remove('gallery-puzzle-mode');
+      resetPuzzleOnly();
+      galleryImportStatus.textContent =
+        'Gallery puzzle closed. Photos already solved remain in your strip.';
+      updateGalleryImportHint();
+    }
+
+    if (cameraFlashMode === "on") {
+      stopCameraStream();
+      cameraFlashMode = "off";
+      updateFlashButton();
+    }
+    closeCameraSettings();
+    closeLastPhotoPreview();
+
+    if (window.navigateToScreen) {
+      window.navigateToScreen('welcomeScreen', false);
+      history.replaceState({ screen: 'welcomeScreen' }, '', window.location.pathname);
+    } else {
+      document.getElementById('app').style.display = 'none';
+      document.getElementById('welcomeScreen').style.display = 'flex';
+      window.onScreenChange?.('welcomeScreen');
+    }
+  });
+}
+
+if (cameraFlipBtn) {
+  cameraFlipBtn.style.display = 'none';
+  cameraFlipBtn.addEventListener('click', switchCamera);
 }
 
 // Mode baca saja: mengetuk latar gelap juga menutup popup gestur
@@ -1617,20 +2774,24 @@ function buildRulesScreen() {
     <div id="rulesCard" style="position:relative;width:100%;max-width:520px;max-height:88vh;overflow-y:auto;
       background:rgba(251,249,245,.97);border:1px solid rgba(130,116,115,.25);border-radius:24px;
       padding:28px 24px 22px;box-shadow:0 20px 50px rgba(0,0,0,.35);">
-      <button id="rulesCloseX" type="button" title="Tutup"
+      <button id="rulesCloseX" type="button" title="Close guide"
         style="position:absolute;top:12px;right:12px;width:32px;height:32px;border-radius:9999px;border:none;
         background:#efeeea;cursor:pointer;display:flex;align-items:center;justify-content:center;">
         <span class="material-symbols-outlined" style="font-size:20px;color:#504444;">close</span>
       </button>
-      <h2 style="margin:0 0 4px;font:700 24px 'Courier Prime',monospace;color:#7b5455;text-align:center;">Panduan Bermain</h2>
-      <p style="margin:0 0 22px;font:400 13px 'Nunito Sans',sans-serif;color:#504444;text-align:center;">Dari memotret sampai menyimpan hasilnya.</p>
+      <h2 id="rulesTitle" style="margin:0 0 4px;font:700 24px 'Courier Prime',monospace;color:#754738;text-align:center;"></h2>
+      <p id="rulesSubtitle" style="margin:0 0 16px;font:400 13px 'Nunito Sans',sans-serif;color:#504444;text-align:center;"></p>
+      <div id="rulesLanguageToggle" class="guide-language-toggle" role="group" aria-label="Guide language">
+        <button class="guide-language-button" type="button" data-guide-language="en" aria-pressed="true">English</button>
+        <button class="guide-language-button" type="button" data-guide-language="id" aria-pressed="false">Bahasa Indonesia</button>
+      </div>
       <div id="rulesBody"></div>
       <button id="rulesOkBtn" type="button"
-        style="width:100%;padding:12px 0;border:none;border-radius:9999px;background:#446279;color:#fff;
-        font:700 15px 'Courier Prime',monospace;cursor:pointer;touch-action:manipulation;">Mengerti</button>
+        style="width:100%;padding:12px 0;border:none;border-radius:9999px;background:#754738;color:#fff8e9;
+        font:700 15px 'Courier Prime',monospace;cursor:pointer;touch-action:manipulation;"></button>
       <button id="rulesGestureBtn" type="button"
         style="display:block;margin:12px auto 0;padding:6px 10px;border:none;background:none;color:#7b5455;
-        font:600 12px 'Nunito Sans',sans-serif;text-decoration:underline;cursor:pointer;">Lihat panduan gestur tangan</button>
+        font:600 12px 'Nunito Sans',sans-serif;text-decoration:underline;cursor:pointer;"></button>
     </div>`;
   document.body.appendChild(el);
 
@@ -1643,21 +2804,26 @@ function buildRulesScreen() {
     closeRules();
     openTutorial('info');
   });
+  el.querySelectorAll('[data-guide-language]').forEach((button) => {
+    button.addEventListener('click', () => setGuideLanguage(button.dataset.guideLanguage));
+  });
 
   rulesScreenEl = el;
   return el;
 }
 
-function openRules() {
-  const el = buildRulesScreen();
-  const n = STRIP_MAX_PHOTOS;
+function renderRulesContent() {
+  const el = rulesScreenEl;
+  if (!el) return;
 
-  const lbl = (t) => `<b style="color:#446279;">${t}</b>`;
-  // Urutan menyesuaikan perangkat yang sedang dipakai
-  const pair = (komputer, hp) =>
+  const copy = GUIDE_TEXT[guideLanguage].rules;
+  const n = STRIP_MAX_PHOTOS;
+  const captureMobile = copy.captureMobile.replace('{seconds}', String(COUNTDOWN_SECONDS));
+  const lbl = (text) => `<b style="color:#81513a;">${text}</b>`;
+  const pair = (desktop, mobile) =>
     IS_MOBILE
-      ? `${lbl('HP:')} ${hp}<br>${lbl('Komputer:')} ${komputer}`
-      : `${lbl('Komputer:')} ${komputer}<br>${lbl('HP:')} ${hp}`;
+      ? `${lbl(copy.mobileLabel)} ${mobile}<br>${lbl(copy.desktopLabel)} ${desktop}`
+      : `${lbl(copy.desktopLabel)} ${desktop}<br>${lbl(copy.mobileLabel)} ${mobile}`;
   const step = (num, title, body) => `
     <div style="display:flex;gap:14px;margin-bottom:18px;">
       <div style="flex:0 0 28px;height:28px;border-radius:9999px;background:#7b5455;color:#fff;
@@ -1671,31 +2837,32 @@ function openRules() {
   const tips =
     `<div style="margin:4px 0 20px;padding:12px 14px;border-radius:12px;background:#efeeea;
       font:400 12px/1.5 'Nunito Sans',sans-serif;color:#504444;">
-      <b>Tips:</b> pastikan cahaya cukup. Di komputer, pastikan seluruh tangan terlihat oleh kamera.
-      Di HP, sandarkan perangkat agar kedua tangan bebas.</div>`;
+      <b>${copy.tipsTitle}</b> ${copy.tips}</div>`;
 
+  el.querySelector('#rulesTitle').textContent = copy.title;
+  el.querySelector('#rulesSubtitle').textContent = copy.subtitle;
+  el.querySelector('#rulesCloseX').title = copy.closeTitle;
+  el.querySelector('#rulesOkBtn').textContent = copy.ok;
+  el.querySelector('#rulesGestureBtn').textContent = copy.gestureLink;
   el.querySelector('#rulesBody').innerHTML =
     [
-      step(1, 'Atur sesi',
-        'Pilih layout (2, 3, atau 4 foto), ukuran puzzle (3 x 3 atau 4 x 4), dan filter, lalu tekan START CREATING.'),
-      step(2, 'Ambil foto',
-        pair('buat bingkai dengan kedua telunjuk, lalu cubit dengan kedua tangan dan tahan sebentar.',
-          'ketuk tombol Ambil Foto, lalu bergaya selama hitung mundur 5 detik.')),
-      step(3, 'Susun puzzle',
-        'Foto dipecah dan diacak. Kepingan yang tepat akan terkunci dengan bingkai hijau.<br>' +
-        pair('cubit lalu geser kepingan, atau seret dengan mouse.', 'geser kepingan dengan jari.')),
-      step(4, 'Simpan atau ulang',
-        'Setelah puzzle selesai:<br>' +
-        pair('kepalkan tangan dan tahan untuk menyimpan.', 'ketuk Simpan.') +
-        '<br>Ingin mengambil ulang foto?<br>' +
-        pair('kepalkan tangan sebelum puzzle selesai.', 'ketuk Ulang.')),
-      step(5, 'Ulangi sampai penuh',
-        `Ulangi langkah 2 sampai 4 sampai ${n} foto terkumpul. Di HP, ketuk penghitung foto di atas layar untuk melihat foto sebelumnya.`),
-      step(6, 'Hias dan simpan',
-        'Di editor, pakai tab Frame (warna, gaya, dan hiasan), Stickers (stiker lucu, warna, ukuran, dan putaran), serta Caption (catatan, gaya, dan font). ' +
-        'Hapus stiker dengan tombol Delete sticker. Tekan Save Photo untuk mengunduh.'),
+      step(1, copy.setupTitle, copy.setupBody),
+      step(2, copy.captureTitle, pair(copy.captureDesktop, captureMobile)),
+      step(3, copy.solveTitle,
+        `${copy.solveIntro}<br>${pair(copy.solveDesktop, copy.solveMobile)}`),
+      step(4, copy.saveTitle,
+        `${copy.saveIntro}<br>${pair(copy.saveDesktop, copy.saveMobile)}` +
+        `<br>${copy.retakeIntro}<br>${pair(copy.retakeDesktop, copy.retakeMobile)}`),
+      step(5, copy.repeatTitle, copy.repeatBody(n)),
+      step(6, copy.decorateTitle, copy.decorateBody),
     ].join('') + tips;
 
+  updateGuideLanguageButtons(el);
+}
+
+function openRules() {
+  const el = buildRulesScreen();
+  renderRulesContent();
   el.style.display = 'flex';
   const card = el.querySelector('#rulesCard');
   if (card) card.scrollTop = 0;
@@ -1718,7 +2885,8 @@ function setupHelpButtons() {
   if (headerRow) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.title = 'Panduan bermain';
+    b.title = GUIDE_TEXT[guideLanguage].rules.openTitle;
+    b.dataset.guideHelp = 'true';
     b.className =
       'md:hidden flex items-center justify-center w-10 h-10 rounded-full bg-surface-container-highest text-on-surface-variant';
     b.innerHTML = '<span class="material-symbols-outlined">help_outline</span>';
@@ -1731,7 +2899,8 @@ function setupHelpButtons() {
   if (fsBtn) {
     const h = document.createElement('button');
     h.type = 'button';
-    h.title = 'Panduan bermain';
+    h.title = GUIDE_TEXT[guideLanguage].rules.openTitle;
+    h.dataset.guideHelp = 'true';
     h.className =
       'pointer-events-auto bg-white/90 h-7 w-7 rounded-full shadow-sm flex items-center justify-center text-primary hover:bg-white transition-transform hover:scale-105 active:scale-95';
     h.innerHTML = '<span class="material-symbols-outlined text-[14px]">help_outline</span>';
@@ -1783,20 +2952,113 @@ function updateHowItWorks() {
 }
 safeSetup(updateHowItWorks);
 
-function getFilterString() {
-  if (selectedFilter === 'bw') {
-    return 'grayscale(100%) contrast(120%)';
-  } else if (selectedFilter === 'vintage') {
-    return 'sepia(50%) contrast(120%) saturate(80%)';
-  } else if (selectedFilter === 'korean') {
-    return 'brightness(110%) contrast(90%) saturate(110%) sepia(10%)';
-  } else if (selectedFilter === 'warm') {
-    return 'sepia(30%) saturate(140%) hue-rotate(-10deg)';
-  } else if (selectedFilter === 'cool') {
-    return 'saturate(110%) contrast(100%) hue-rotate(180deg) brightness(105%)';
-  } else {
-    return 'none';
+// ================= FILTER FOTO =================
+// Filter CSS dasar (dipakai di tampilan langsung dan di foto akhir) ditambah efek lapisan:
+// warna lembut (pastel, golden, faded), butiran film (noir), dan pendar (glow).
+// Efek berat (butiran dan pendar) hanya dipasang pada foto akhir agar tampilan langsung tetap lancar di HP.
+const CANVAS_FILTER_SUPPORTED =
+  typeof CanvasRenderingContext2D !== 'undefined' && 'filter' in CanvasRenderingContext2D.prototype;
+
+function getFilterString(filterId = selectedFilter) {
+  switch (filterId) {
+    case 'bw': return 'grayscale(100%) contrast(120%)';
+    case 'vintage': return 'sepia(50%) contrast(120%) saturate(80%)';
+    case 'korean': return 'brightness(110%) contrast(90%) saturate(110%) sepia(10%)';
+    case 'warm': // nama lama; sekarang sama dengan Golden Hour
+    case 'golden': return 'sepia(25%) saturate(135%) hue-rotate(-12deg) brightness(104%) contrast(104%)';
+    case 'cool': return 'saturate(110%) contrast(100%) hue-rotate(180deg) brightness(105%)';
+    case 'pastel': return 'brightness(112%) contrast(88%) saturate(88%) hue-rotate(-6deg)';
+    case 'faded': return 'contrast(86%) brightness(108%) saturate(82%) sepia(10%)';
+    case 'noir': return 'grayscale(100%) contrast(145%) brightness(94%)';
+    case 'glow': return 'brightness(106%) saturate(112%) contrast(96%)';
+    default: return 'none';
   }
+}
+
+let grainTile = null;
+function getGrainTile() {
+  if (grainTile) return grainTile;
+  const t = document.createElement('canvas');
+  t.width = 200;
+  t.height = 200;
+  const tc = t.getContext('2d');
+  const img = tc.createImageData(200, 200);
+  const rng = seededRng(5150);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 128 + Math.round((rng() - 0.5) * 120);
+    img.data[i] = v;
+    img.data[i + 1] = v;
+    img.data[i + 2] = v;
+    img.data[i + 3] = 255;
+  }
+  tc.putImageData(img, 0, 0);
+  grainTile = t;
+  return t;
+}
+
+// Efek lapisan di area (x, y, w, h) setelah gambar kamera digambar dengan filter CSS-nya
+function filterOverlay(c, x, y, w, h, final) {
+  const f = selectedFilter;
+  if (!['pastel', 'golden', 'warm', 'faded', 'noir', 'glow'].includes(f)) return;
+  c.save();
+  c.beginPath();
+  c.rect(x, y, w, h);
+  c.clip();
+  c.filter = 'none';
+  if (f === 'pastel') {
+    c.globalCompositeOperation = 'soft-light';
+    c.fillStyle = 'rgba(255,182,210,0.28)';
+    c.fillRect(x, y, w, h);
+  } else if (f === 'golden' || f === 'warm') {
+    c.globalCompositeOperation = 'soft-light';
+    c.fillStyle = 'rgba(255,170,60,0.3)';
+    c.fillRect(x, y, w, h);
+  } else if (f === 'faded') {
+    // Hitam diangkat menjadi abu-abu hangat: tampilan matte seperti foto film yang pudar
+    c.globalCompositeOperation = 'lighten';
+    c.fillStyle = 'rgb(44,38,36)';
+    c.fillRect(x, y, w, h);
+  } else if (f === 'noir' && final) {
+    c.globalCompositeOperation = 'overlay';
+    c.globalAlpha = 0.45;
+    c.fillStyle = c.createPattern(getGrainTile(), 'repeat');
+    c.fillRect(x, y, w, h);
+  } else if (f === 'glow' && final && CANVAS_FILTER_SUPPORTED) {
+    // Pendar lembut: salinan buram yang dilayarkan (screen) di atas foto
+    const tmp = document.createElement('canvas');
+    tmp.width = Math.max(1, Math.round(w));
+    tmp.height = Math.max(1, Math.round(h));
+    const t = tmp.getContext('2d');
+    t.filter = `blur(${Math.max(4, Math.round(Math.max(w, h) * 0.012))}px) brightness(118%)`;
+    t.drawImage(c.canvas, x, y, w, h, 0, 0, tmp.width, tmp.height);
+    c.globalCompositeOperation = 'screen';
+    c.globalAlpha = 0.5;
+    c.drawImage(tmp, x, y);
+  }
+  c.restore();
+}
+
+// Tanggal oranye ala kamera digital lama di pojok kanan bawah foto: '26 12 14
+function drawDateStamp(ctx, x, y, w, h, when) {
+  const d = when ? new Date(when) : new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  const text = `'${String(d.getFullYear()).slice(-2)} ${two(d.getMonth() + 1)} ${two(d.getDate())}`;
+  const size = Math.max(16, Math.round(Math.min(w, h) * 0.075));
+  ctx.save();
+  ctx.font = `700 ${size}px 'Courier Prime', 'Courier New', monospace`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  const px = x + w - size * 0.7;
+  const py = y + h - size * 0.6;
+  ctx.shadowColor = 'rgba(255,110,0,0.75)';
+  ctx.shadowBlur = size * 0.35;
+  ctx.fillStyle = '#ff9a2e';
+  ctx.fillText(text, px, py);
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = '#ffb457';
+  ctx.fillText(text, px, py);
+  ctx.restore();
 }
 
 // ================= EDIT PHOTO SCREEN LOGIC =================
@@ -1969,7 +3231,7 @@ let currentFrameStyle = 'solid';
 // Hiasan bingkai yang aktif (bisa dipilih beberapa sekaligus). Klip, paku, pita, kancing, dan lainnya
 // kini menjadi stiker di paket Craft/Scrapbook supaya bisa diletakkan di mana saja.
 const frameDeco = {
-  grain: true, washi: false, photoTape: false, corners: false, doubleLine: false, stitch: false, scallop: false,
+  grain: true, dateStamp: false, washi: false, photoTape: false, corners: false, doubleLine: false, stitch: false, scallop: false,
 };
 let currentPhotoStyle = 'flat';
 const PHOTO_STYLES = [
@@ -2560,6 +3822,7 @@ const FRAME_STYLES = [
 // Hiasan yang bisa dinyalakan bersamaan (urutan = urutan tombol)
 const FRAME_DECOS = [
   ['grain', 'Paper Grain'],
+  ['dateStamp', 'Date Stamp'],
   ['washi', 'Washi Strips'],
   ['photoTape', 'Photo Tape'],
   ['corners', 'Photo Corners'],
@@ -4181,7 +5444,15 @@ function collectEditorState() {
 
 function saveSessionState() {
   if (sessionRestoring) return;
-  const state = { v: 1, screen: sessionScreen, grid: GRID, layout: currentLayout, filter: selectedFilter };
+  const state = {
+    v: 1,
+    screen: sessionScreen,
+    grid: GRID,
+    layout: currentLayout,
+    filter: selectedFilter,
+    countdownSeconds: COUNTDOWN_SECONDS,
+    tapCaptureRatio,
+  };
   if (currentEditCanvas && appState === 'edit_photo') state.editor = collectEditorState();
   sessionWrite(SESSION_STATE_KEY, state);
 }
@@ -4298,7 +5569,13 @@ async function restoreSession() {
     };
     if (state.grid) clickIf(`.grid-btn[data-grid="${state.grid}"]`);
     if (state.layout) clickIf(`.layout-btn[data-layout="${state.layout}"]`);
-    if (state.filter) clickIf(`.filter-btn[data-filter="${state.filter}"]`);
+    if (state.filter) clickIf(`.filter-btn[data-filter="${state.filter === 'warm' ? 'golden' : state.filter}"]`);
+    if (state.countdownSeconds) {
+      clickIf(`.countdown-btn[data-countdown="${state.countdownSeconds}"]`);
+    }
+    if (state.tapCaptureRatio) {
+      clickIf(`.capture-ratio-btn[data-capture-ratio="${state.tapCaptureRatio}"]`);
+    }
 
     // Pindah layar lebih dulu agar layar awal tidak sempat terlihat lama
     nav(target);
@@ -4315,6 +5592,7 @@ async function restoreSession() {
       updateStripDownloadAvailability();
       if (galleryEntries.length >= STRIP_MAX_PHOTOS) showStripComplete();
     }
+    updateLastPhotoPreview();
 
     if (target === 'app') {
       appState = 'tracking';
@@ -4594,7 +5872,10 @@ function redrawEditCanvas() {
 
   // Foto (kartu, bayangan, dan putaran sesuai gaya)
   if (layout) {
-    drawStripPhotos(eCtx, layout, (i, x, y, w, h) => eCtx.drawImage(galleryEntries[i].canvas, x, y, w, h));
+    drawStripPhotos(eCtx, layout, (i, x, y, w, h) => {
+      eCtx.drawImage(galleryEntries[i].canvas, x, y, w, h);
+      if (frameDeco.dateStamp) drawDateStamp(eCtx, x, y, w, h, galleryEntries[i].time);
+    });
   } else {
     eCtx.drawImage(currentEditCanvas, 0, 0);
   }
@@ -4788,16 +6069,18 @@ function handleDragEnd(e) {
 window.onScreenChange = (screenId) => {
   sessionScreen = screenId; // untuk memulihkan layar ini saat refresh
   scheduleSessionSave();
+  if (screenId !== 'app' && galleryPuzzleMode) {
+    galleryPuzzleMode = false;
+    galleryPuzzleQueue = [];
+    document.getElementById('app').classList.remove('gallery-puzzle-mode');
+    if (galleryPuzzleActionBtn) galleryPuzzleActionBtn.classList.remove('is-visible');
+  }
   if (screenId === 'landingPage' || screenId === 'welcomeScreen') {
     appState = 'welcome';
     loopRunning = false;
 
     // Matikan kamera untuk menghemat resource dan mencegah freeze
-    if (videoEl && videoEl.srcObject) {
-      const tracks = videoEl.srcObject.getTracks();
-      tracks.forEach(track => track.stop());
-      videoEl.srcObject = null;
-    }
+    stopCameraStream();
   }
 };
 
@@ -5173,6 +6456,66 @@ function safeSetup(fn) {
       border-radius: 2px;
       box-shadow: 0 1px 1px rgba(60, 40, 30, 0.18), 0 6px 10px rgba(60, 40, 30, 0.14), 0 22px 34px rgba(60, 40, 30, 0.18);
     }
+
+    /* A consistent editorial finish for the dynamically-built guide and editor UI. */
+    #rulesScreen {
+      background: rgba(37, 31, 24, 0.74) !important;
+      backdrop-filter: blur(5px) !important;
+      -webkit-backdrop-filter: blur(5px) !important;
+    }
+    #rulesCard {
+      border-color: rgba(108, 78, 50, 0.25) !important;
+      border-radius: 4px 4px 4px 16px !important;
+      background-color: #f7efdf !important;
+      background-image:
+        repeating-linear-gradient(0deg, transparent 0 31px, rgba(143, 111, 76, 0.08) 31px 32px),
+        linear-gradient(120deg, #fffdf6, #eee1cb) !important;
+      box-shadow: 0 24px 70px rgba(22, 16, 11, 0.38) !important;
+    }
+    #rulesTitle {
+      color: #573d2d !important;
+      font: italic 500 26px 'Cormorant Garamond', Georgia, serif !important;
+    }
+    #rulesCloseX {
+      border-radius: 2px !important;
+      background: #e7dcc8 !important;
+    }
+    #editPhotoScreen aside.editor-sheet {
+      --paper: #fbf7ed;
+      border-color: rgba(93, 70, 50, 0.24);
+      border-radius: 4px 4px 4px 16px;
+      box-shadow: 0 3px 0 rgba(84, 61, 43, 0.08), 0 18px 38px rgba(65, 45, 30, 0.18);
+    }
+    #editorHead {
+      background-color: #f1e7d4;
+      background-image: repeating-linear-gradient(0deg, rgba(91, 63, 42, 0.025) 0 1px, transparent 1px 5px);
+    }
+    .editor-tab {
+      border-radius: 2px 2px 0 0;
+      font-family: 'Courier Prime', monospace;
+      letter-spacing: 0.04em;
+    }
+    .editor-tab.active {
+      box-shadow: 0 -2px 0 var(--tc);
+    }
+    #editorFoot {
+      border-top: 1px dashed rgba(93, 70, 50, 0.28);
+      background-color: var(--paper);
+    }
+    #editorFoot #savePhotoBtn,
+    .editor-quick-save {
+      border-radius: 2px;
+      background: #536f78;
+    }
+    #editPhotoScreen .pc-chip,
+    #editPhotoScreen .pc-cell {
+      border-radius: 3px;
+    }
+    @media (max-width: 767px) {
+      #editPhotoScreen aside.editor-sheet {
+        border-radius: 14px 14px 0 0;
+      }
+    }
   `;
   document.head.appendChild(style);
 })();
@@ -5264,8 +6607,13 @@ window.addEventListener("pointercancel", endTouchDrag);
 function startTapCapture() {
   if (appState !== "tracking" || isStripFull()) return;
   const v = getVisibleCanvasRect();
-  const w = v.w * 0.8;
-  const h = Math.min(v.h * 0.8, (w * 4) / 3);
+  const aspectRatio = TAP_CAPTURE_ASPECT_RATIOS[tapCaptureRatio];
+  let w = v.w * 0.8;
+  let h = w / aspectRatio;
+  if (h > v.h * 0.8) {
+    h = v.h * 0.8;
+    w = h * aspectRatio;
+  }
   startCountdown({
     x: v.x + (v.w - w) / 2,
     y: v.y + (v.h - h) / 2,
@@ -5309,25 +6657,41 @@ function makeMobileBtn(label, position, onClick) {
 }
 
 function showBtn(b, on) {
-  b.style.display = on ? "block" : "none";
+  if (!b) return;
+  b.style.display = on ? (b.dataset.visibleDisplay || "block") : "none";
 }
 
 function updateMobileButtons() {
   const ready = loopRunning && !!handLandmarker && !isTutorialOpen();
   showBtn(mobileBtns.capture, ready && appState === "tracking" && !isStripFull());
-  showBtn(mobileBtns.save, ready && appState === "puzzle" && puzzle.solved);
-  showBtn(mobileBtns.redo, ready && appState === "puzzle");
+  showBtn(mobileBtns.save, ready && !galleryPuzzleMode && appState === "puzzle" && puzzle.solved);
+  showBtn(mobileBtns.redo, ready && !galleryPuzzleMode && appState === "puzzle");
+  const cameraActive = ready && appState === "tracking" && !galleryPuzzleMode;
+  if (cameraMobileControls) cameraMobileControls.hidden = !IS_MOBILE || !cameraActive;
+  if (cameraFilterPanel) cameraFilterPanel.hidden = !IS_MOBILE || !cameraActive;
+  if (cameraFilterRail) cameraFilterRail.hidden = !cameraFilterExpanded;
+  if (cameraSettingsBtn && IS_MOBILE) {
+    cameraSettingsBtn.style.display = cameraActive && !cameraSwitchInProgress ? "inline-flex" : "none";
+  }
+  if (!cameraActive) closeCameraSettings();
+  if (cameraActive) updateCameraFilterPreviews();
+  if (cameraCompositionGuide) {
+    cameraCompositionGuide.hidden =
+      !IS_MOBILE || !cameraActive || cameraGuideMode === "off";
+  }
+  document.getElementById("app")?.classList.toggle("camera-puzzle-active", !cameraActive);
+  if (cameraFlipBtn && IS_MOBILE) {
+    cameraFlipBtn.style.display =
+      cameraActive && !cameraSwitchInProgress ? "grid" : "none";
+  }
+  if (cameraFlashBtn && IS_MOBILE && !cameraFlashBtn.hidden) {
+    cameraFlashBtn.style.display = cameraActive && !cameraSwitchInProgress ? "inline-flex" : "none";
+  }
 }
-
-// Galeri foto sebelumnya (pojok kanan bawah) menutupi puzzle di layar kecil.
-// Di HP galeri disembunyikan; ketuk penghitung foto ("1 / 3") untuk mengintipnya
-// saat tidak sedang menyusun puzzle. Otomatis tertutup lagi begitu puzzle dimulai.
-let galleryPeek = false;
 
 function updateMobileGallery() {
   if (!galleryStrip) return;
-  if (appState !== "tracking") galleryPeek = false;
-  galleryStrip.style.display = galleryPeek ? "" : "none";
+  galleryStrip.style.display = IS_MOBILE ? "none" : "";
 }
 
 // Dipanggil dari boot(). Aman dipanggil berulang.
@@ -5347,8 +6711,12 @@ function setupMobileUI() {
   // Kalau ingin layar penuh (tepi terpotong), ganti jadi "cover".
   canvas.style.objectFit = "contain";
 
+  mobileBtns.capture = document.getElementById("cameraCaptureBtn");
+  if (mobileBtns.capture) {
+    mobileBtns.capture.dataset.visibleDisplay = "grid";
+    mobileBtns.capture.addEventListener("click", startTapCapture);
+  }
   const center = "left:50%;transform:translateX(-50%);";
-  mobileBtns.capture = makeMobileBtn("Ambil Foto", center, startTapCapture);
   mobileBtns.save = makeMobileBtn("Simpan", center, () => handleFistReset());
   // Dinaikkan agar tidak menutupi #progressBadge ("x / 9 pieces placed") di kiri bawah
   mobileBtns.redo = makeMobileBtn(
@@ -5357,15 +6725,6 @@ function setupMobileUI() {
     () => resetPuzzleOnly()
   );
 
-  // Penghitung foto bisa diketuk untuk melihat/menyembunyikan galeri
-  const countPill = galleryCount && galleryCount.parentElement;
-  if (countPill) {
-    countPill.style.cursor = "pointer";
-    countPill.addEventListener("click", () => {
-      if (appState === "tracking") galleryPeek = !galleryPeek;
-      updateMobileGallery();
-    });
-  }
   updateMobileGallery();
 
   setInterval(() => {

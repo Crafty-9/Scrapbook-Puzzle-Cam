@@ -1,4 +1,4 @@
-# Scrapbook Puzzle Cam
+# MEMORIELLE.
 
 Sebuah aplikasi bilik foto (*photobooth*) interaktif berbasis web yang bisa dikendalikan dengan gerakan tangan (*hand gestures*) maupun sentuhan layar. Pecahkan *sliding puzzle* untuk mendapatkan fotomu, lalu hias hasil jepretanmu dengan stiker bergaya *scrapbook* — semuanya langsung di *browser*, di komputer maupun di HP, tanpa perlu instalasi aplikasi tambahan!
 
@@ -14,11 +14,15 @@ Izinkan akses kamera saat diminta, dan pastikan koneksi internet stabil karena m
 
 ## FITUR UTAMA
 
-- **Hand-Gesture Capture:** Buat bingkai (*frame*) dengan kedua telunjukmu di depan kamera, lalu cubit (*pinch*) dengan kedua tangan untuk mengambil foto. Di HP, cukup tekan tombol **Ambil Foto**.
+- **Hand-Gesture Capture:** Buat bingkai (*frame*) dengan kedua telunjukmu di depan kamera, lalu cubit (*pinch*) dengan kedua tangan untuk mengambil foto. Di HP, cukup tekan tombol shutter.
 - **Sliding Puzzle Minigame:** Foto yang diambil dipecah menjadi kepingan (3x3 atau 4x4) dan diacak. Susun kembali dengan gerakan mencubit di depan kamera, atau **geser langsung dengan jari di layar**. Setelah selesai, buat kepalan tangan (*fist*) atau tekan **Simpan** di HP.
-- **Mobile Friendly:** Tombol mengambang (**Ambil Foto**, **Simpan**, **Ulang**), geser kepingan dengan sentuhan, area ambil dan snap yang lebih longgar, galeri foto yang disembunyikan agar tidak menutupi puzzle, serta layar yang tetap menyala selama bermain.
+- **Mobile Friendly:** shutter di tengah, tombol **Last photo** dan **Flip**, **Flash** dan **Settings** di kamera, geser kepingan dengan sentuhan, tombol **Start Creating** yang menempel di bawah layar pengaturan, serta layar yang tetap menyala selama bermain.
 - **Photobooth Layouts:** Pilih strip foto sebelum mulai (2, 3, atau 4 foto) dan ukuran puzzle (3x3 atau 4x4).
-- **Aesthetic Filters:** Pilihan filter *Original*, *B&W*, *Vintage*, *Korean*, *Warm Glow*, dan *Cool Blue*.
+- **Aesthetic Filters:** 10 pilihan: *Original*, *Pastel Dream*, *Korean*, *Golden Hour*, *Faded Film*, *Vintage*, *Dreamy Glow*, *B&W*, *Noir Booth*, dan *Cool Blue*.
+- **Layar Pengaturan Ringkas:** tiga bagian lipat (**Puzzle & strip**, **Filter**, **Timer**) dengan ringkasan pilihan di kepala tiap bagian. Hitung mundur 3, 5, atau 10 detik (awal: 3 detik).
+- **Rasio Frame (khusus HP):** 3:4, 1:1, 4:3, 16:9, atau 9:16. Di komputer, ukuran frame mengikuti gestur tangan.
+- **Foto dari Galeri:** lewat **Choose from Gallery**, langsung masukkan ke strip atau mainkan sebagai puzzle.
+- **Tampilan:** halaman utama beranimasi (menghormati *reduced motion*), satu warna aksen hijau toska, dan kotak bersudut sedikit tumpul.
 - **Scrapbook Editor:** Hias foto *strip*-mu seperti halaman scrapbook sungguhan lewat tiga tab: **Frame**, **Stickers**, dan **Caption**. Panelnya bergaya halaman buku catatan: tab berwarna (Frame merah muda, Stickers biru, Caption kuning) dengan warna aksen yang mengikuti tab, kertas bertekstur, dan tombol **Save Photo** yang selalu terlihat di bawah saat isi panel di-scroll. Seluruh teks panel berbahasa Inggris. Di HP panel berupa lembar di bawah layar yang bisa diciutkan, jadi fotomu tetap terlihat saat mengedit. Pratinjau foto tampil sebagai kertas yang diletakkan di atas meja dengan bayangan berlapis.
   - **Frame:** 10 warna pastel; **Paper** dengan 13 gaya (7 klasik dan 6 kertas scrapbook: kraft, lined, graph, news, airmail, doodle); **Photo Style** dengan 4 pilihan (Flat, Polaroid, Tilted, Rounded) yang menyusun ulang foto sebagai cetakan dengan tepi putih, bayangan, dan kemiringan; serta **Details** (Paper Grain, Washi Strips, Photo Tape, Photo Corners, Photo Outline, Stitching, Lace Edge). Warna pita dan hiasan mengikuti palet tiap kertas agar menyatu dengan bingkainya.
   - **Stickers:** lima paket (**Scrapbook**: polaroid, prangko, tiket, kamera, surat, pensil, label, washi, sticky note, film, daun, kancing; **Craft**: klip kertas, pushpin, jepitan, cap pos, selotip, brad, staples, felt heart; **Cute**: 12 stiker kawaii; **Emoji**; dan **Icons**). Semua stiker punya bayangan yang searah, bisa digeser, diperbesar, diputar, diwarnai (kecuali emoji), dan dihapus lewat tombol **Delete sticker** (di komputer juga dengan tombol Delete).
@@ -43,6 +47,8 @@ Kamu bisa menggunakan ekstensi **Live Server** di VSCode, atau menggunakan Pytho
 ```bash
 python -m http.server 8000
 ```
+
+> Jangan membuka `index.html` dengan klik ganda (`file://`), karena `app.js` tidak akan termuat.
 
 ### 3. Buka di Browser
 Buka browser (disarankan **Google Chrome** atau **Microsoft Edge**) lalu akses URL:
@@ -70,7 +76,7 @@ Disarankan memakai **Google Chrome**. Safari di iPhone belum diuji.
 
 ### Di komputer (gestur tangan)
 
-1. Buka aplikasi, pilih **Layout**, ukuran puzzle, dan **Filter**, lalu klik "START CREATING".
+1. Buka aplikasi, pilih ukuran puzzle, **Layout**, **Filter**, dan timer, lalu klik "START CREATING".
 2. Di depan kamera, buat bentuk **bingkai (frame)** dengan kedua jari telunjukmu, lalu **cubit (pinch)** dengan kedua tangan dan tahan sebentar.
 3. Setelah hitung mundur, aplikasi mengambil gambar dan mengacaknya menjadi *puzzle*.
 4. Gunakan gestur **mencubit (pinch)** dan geser tanganmu untuk memindahkan kepingan. Kamu juga bisa menyeretnya dengan mouse.
@@ -82,10 +88,10 @@ Disarankan memakai **Google Chrome**. Safari di iPhone belum diuji.
 ### Di HP
 
 1. Sandarkan HP (misalnya pada tripod atau tumpukan buku) dengan **kamera depan** menghadap ke arahmu.
-2. Pilih **Layout**, ukuran puzzle, dan **Filter**, lalu ketuk "START CREATING" dan izinkan akses kamera.
-3. Tunggu sampai status **"siap"**, lalu ketuk **Ambil Foto**. Kamu punya 5 detik untuk bergaya sebelum foto diambil di bingkai tengah layar.
+2. Pilih ukuran puzzle, **Layout**, **Filter**, timer, dan rasio frame, lalu ketuk "START CREATING" dan izinkan akses kamera.
+3. Tunggu sampai status **"siap"**, lalu ketuk tombol shutter. Foto diambil setelah hitung mundur sesuai timer yang dipilih.
 4. **Geser kepingan dengan jari** di layar untuk menyusun puzzle. Gestur cubit di depan kamera tetap bisa dipakai.
-5. Setelah puzzle tersusun, ketuk **Simpan**. Ketuk **Ulang** kalau ingin mengambil foto lagi. Foto-foto sebelumnya disembunyikan agar tidak menutupi puzzle; ketuk penghitung foto di bagian atas layar (misalnya `1 / 3`) untuk melihatnya sebentar.
+5. Setelah puzzle tersusun, ketuk **Simpan**. Ketuk **Ulang** kalau ingin mengambil foto lagi. Foto terakhir bisa dilihat lewat **Last photo**.
 6. Ulangi sampai strip foto penuh, lalu hias di ruang edit: pilih tab **Frame**, **Stickers**, atau **Caption** di panel bawah (tarik gagangnya untuk menciutkan), seret stiker dengan jari, dan hapus stiker lewat tombol **Delete sticker** di tab **Stickers**.
 7. Simpan hasil akhir dengan tombol **Save Photo** atau ikon simpan di bar bawah.
 
@@ -94,7 +100,8 @@ Disarankan memakai **Google Chrome**. Safari di iPhone belum diuji.
 ## TIPS & PEMECAHAN MASALAH
 
 - **Kamera tidak menyala:** pastikan aplikasi dibuka lewat HTTPS (atau `localhost` di komputer) dan izin kamera sudah diberikan di pengaturan browser.
-- **Tombol "Ambil Foto" tidak muncul:** tunggu sampai model tangan selesai dimuat (status berubah menjadi "siap"). Unduhan pertama sekitar 10 MB, jadi butuh koneksi yang stabil.
+- **Tombol shutter tidak muncul atau kamera tidak siap:** model tangan sedang dimuat atau gagal dimuat. Periksa koneksi, VPN, atau pemblokir iklan terhadap `cdn.jsdelivr.net`, lalu muat ulang.
+- **Tampilan belum berubah setelah update:** tekan **Ctrl+Shift+R** atau hapus cache browser.
 - **Deteksi tangan patah-patah di HP:** tutup aplikasi lain, gunakan pencahayaan yang cukup, dan pakai Chrome versi terbaru. Di HP tanpa dukungan WebGL, aplikasi otomatis beralih ke mode CPU yang lebih lambat.
 - **Cubitan terlalu sensitif atau sulit terdeteksi:** sesuaikan nilai `PINCH_ON_RATIO` dan `PINCH_OFF_RATIO` di `app.js`.
 - **Hasil tidak terunduh di iPhone:** Safari kadang membuka gambar di tab baru. Tekan lama gambar tersebut lalu pilih *Simpan ke Foto*.
