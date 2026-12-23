@@ -1,5 +1,4 @@
-
-    .material-symbols-outlined {
+.material-symbols-outlined {
       font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
     }
 
@@ -4393,3 +4392,35 @@ html.is-desktop #setupSummary .setup-summary-values > span:has(#setupRatioValue)
 @media (max-width: 767px) {
   #welcomeScreen .setup-actions { position: sticky; bottom: 0; z-index: 25; width: calc(100% + 2rem); margin: 1rem -1rem -2rem; padding: 1.1rem 1rem max(1rem, env(safe-area-inset-bottom, 0px)); gap: .6rem; background: linear-gradient(180deg, rgba(251, 247, 237, 0), #f6eedf 22%); }
 }
+
+/* ===== v1.4.0: crop foto galeri ===== */
+.crop-screen { position: fixed; inset: 0; z-index: 215; display: flex; align-items: center; justify-content: center; padding: .75rem; background: rgba(36, 28, 22, .78); }
+.crop-card { width: min(100%, 34rem); max-height: 100%; overflow-y: auto; padding: 1rem; border-radius: 12px; background: #fbf9f5; color: #333a32; text-align: center; }
+.crop-card h2 { margin: 0 0 .75rem; font-size: 1.1rem; font-weight: 700; }
+.crop-card h2 small { opacity: .65; font-weight: 400; }
+.crop-stage { display: flex; justify-content: center; }
+.crop-frame { position: relative; display: inline-block; overflow: hidden; line-height: 0; user-select: none; }
+.crop-frame img { display: block; max-width: 100%; max-height: 52vh; }
+.crop-box { position: absolute; box-sizing: border-box; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .55); cursor: move; touch-action: none; }
+.crop-box i { position: absolute; width: 28px; height: 28px; border: solid #fff; touch-action: none; }
+.crop-box i[data-h="nw"] { top: 0; left: 0; border-width: 5px 0 0 5px; cursor: nwse-resize; }
+.crop-box i[data-h="ne"] { top: 0; right: 0; border-width: 5px 5px 0 0; cursor: nesw-resize; }
+.crop-box i[data-h="sw"] { bottom: 0; left: 0; border-width: 0 0 5px 5px; cursor: nesw-resize; }
+.crop-box i[data-h="se"] { bottom: 0; right: 0; border-width: 0 5px 5px 0; cursor: nwse-resize; }
+.crop-ratios, .crop-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-top: .75rem; }
+.crop-card button { min-height: 44px; padding: .5rem .9rem; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.crop-card button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.crop-card button.is-primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+
+/* ===== v1.5.0: layar crop mengikuti tema scrapbook ===== */
+.crop-card { position: relative; padding: 1.75rem 1rem 1.25rem; border: 1px solid var(--line); background: #fbf7ed radial-gradient(rgba(104, 69, 54, .07) 1px, transparent 1px) 0 0 / 14px 14px; box-shadow: 0 18px 50px rgba(36, 28, 22, .35); }
+.crop-card::before { content: ""; position: absolute; top: 0; left: 50%; width: 96px; height: 20px; translate: -50% -4px; rotate: -2deg; background: repeating-linear-gradient(45deg, rgba(123, 84, 85, .28) 0 6px, rgba(123, 84, 85, .16) 6px 12px); }
+.crop-eyebrow { margin: 0; font: 700 .7rem/1.4 "Courier Prime", "Courier New", monospace; letter-spacing: .18em; color: #ae684b; }
+.crop-card h2 { margin: .15rem 0 0; font: italic 600 1.9rem/1.15 "Cormorant Garamond", Georgia, serif; color: #5a3b30; }
+.crop-hint { margin: .15rem 0 .85rem; font-size: .85rem; opacity: .75; }
+.crop-frame { border: 6px solid #fff; box-shadow: 0 6px 18px rgba(49, 40, 30, .2); }
+.crop-card button { font: 700 .8rem/1.2 "Courier Prime", "Courier New", monospace; color: #333a32; cursor: pointer; }
+.crop-card button[aria-pressed="true"] { color: var(--accent-strong); }
+.crop-card button.is-primary { border: 2px dashed rgba(255, 255, 255, .6); outline: 2px solid var(--accent); color: #fff; text-transform: uppercase; letter-spacing: .08em; }
+.crop-actions { margin-top: 1rem; }
+.crop-actions button { flex: 1 1 9rem; max-width: 14rem; }

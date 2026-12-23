@@ -2366,12 +2366,18 @@ function finishGalleryPuzzleSession() {
 
 if (galleryImportBtn && galleryFileInput) {
   galleryImportBtn.addEventListener('click', () => galleryFileInput.click());
-  galleryFileInput.addEventListener('change', () => {
+  galleryFileInput.addEventListener('change', async () => {
     const files = Array.from(galleryFileInput.files || []);
     const remaining = STRIP_MAX_PHOTOS - galleryEntries.length;
     if (!files.length || remaining <= 0) return;
 
-    pendingGalleryFiles = files.slice(0, remaining);
+    const chosen = files.slice(0, remaining);
+    const cropped = window.cropGalleryFiles ? await window.cropGalleryFiles(chosen) : chosen;
+    if (!cropped) {
+      galleryFileInput.value = '';
+      return;
+    }
+    pendingGalleryFiles = cropped;
     const count = Math.min(files.length, remaining);
     document.getElementById('galleryChoiceCount').textContent =
       files.length > remaining
@@ -6735,3 +6741,153 @@ function setupMobileUI() {
 
 // Pulihkan layar terakhir (setelah refresh) saat semua bagian aplikasi sudah siap
 restoreSession().catch((err) => console.error('[PuzzleCam] restoreSession', err));
+// ============ CROP FOTO GALERI ============
+;(() => {
+  const RATIOS = [['Free', 0], ['Original', -1], ['1:1', 1], ['4:3', 4 / 3], ['3:4', 3 / 4], ['16:9', 16 / 9], ['9:16', 9 / 16]];
+  const MIN = 0.08; // ukuran crop terkecil (bagian dari foto)
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+  function loadImage(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => resolve({ img, url });
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  function exportCrop(img, box, name) {
+    const sw = box.w * img.naturalWidth;
+    const sh = box.h * img.naturalHeight;
+    const scale = Math.min(1, 1280 / Math.max(sw, sh));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(sw * scale));
+    canvas.height = Math.max(1, Math.round(sh * scale));
+    canvas.getContext('2d').drawImage(img, box.x * img.naturalWidth, box.y * img.naturalHeight, sw, sh, 0, 0, canvas.width, canvas.height);
+    return new Promise((resolve) => canvas.toBlob(
+      (blob) => resolve(blob && new File([blob], name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })),
+      'image/jpeg', 0.95));
+  }
+
+  // Menghasilkan File hasil crop, atau null jika dibatalkan
+  function cropOne(file, { img, url }, label) {
+    return new Promise((resolve) => {
+      const root = document.createElement('div');
+      root.className = 'crop-screen';
+      root.setAttribute('role', 'dialog');
+      root.setAttribute('aria-modal', 'true');
+      root.setAttribute('aria-label', 'Crop your photo');
+      root.innerHTML = `
+        <div class="crop-card">
+          <p class="crop-eyebrow">PHOTO ${label}</p>
+          <h2>Crop your photo</h2>
+          <p class="crop-hint">Drag the box or its corners.</p>
+          <div class="crop-stage">
+            <div class="crop-frame">
+              <img alt="Photo to crop" draggable="false">
+              <div class="crop-box" tabindex="0" aria-label="Crop area, move with arrow keys">
+                <i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i>
+              </div>
+            </div>
+          </div>
+          <div class="crop-ratios">${RATIOS.map(([t], i) => `<button type="button" data-r="${i}" aria-pressed="${i === 0}">${t}</button>`).join('')}</div>
+          <div class="crop-actions">
+            <button type="button" data-a="cancel">Cancel</button>
+            <button type="button" data-a="ok" class="is-primary">Use this crop</button>
+          </div>
+        </div>`;
+      const frame = root.querySelector('.crop-frame');
+      const boxEl = root.querySelector('.crop-box');
+      root.querySelector('img').src = url;
+      const W = img.naturalWidth;
+      const H = img.naturalHeight;
+      let ratio = 0;
+      let box = { x: 0, y: 0, w: 1, h: 1 };
+      let drag = null;
+
+      const draw = () => Object.assign(boxEl.style, {
+        left: box.x * 100 + '%', top: box.y * 100 + '%', width: box.w * 100 + '%', height: box.h * 100 + '%',
+      });
+      const fit = () => { // crop terbesar di tengah sesuai rasio
+        const r = ratio || W / H;
+        const w = Math.min(1, (r * H) / W);
+        const h = (w * W) / (r * H);
+        box = { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+        draw();
+      };
+      const move = (x, y) => {
+        box.x = clamp(x, 0, 1 - box.w);
+        box.y = clamp(y, 0, 1 - box.h);
+        draw();
+      };
+
+      boxEl.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        boxEl.setPointerCapture(e.pointerId);
+        drag = { handle: e.target.dataset.h, px: e.clientX, py: e.clientY, start: { ...box } };
+      });
+      boxEl.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const rect = frame.getBoundingClientRect();
+        const dx = (e.clientX - drag.px) / rect.width;
+        const dy = (e.clientY - drag.py) / rect.height;
+        const s = drag.start;
+        if (!drag.handle) return move(s.x + dx, s.y + dy);
+        const left = drag.handle.includes('w');
+        const top = drag.handle.includes('n');
+        const ax = left ? s.x + s.w : s.x; // sudut seberang tetap diam
+        const ay = top ? s.y + s.h : s.y;
+        const maxW = left ? ax : 1 - ax;
+        const maxH = top ? ay : 1 - ay;
+        let w = clamp(s.w + (left ? -dx : dx), MIN, maxW);
+        let h = clamp(s.h + (top ? -dy : dy), MIN, maxH);
+        if (ratio) {
+          const k = W / (ratio * H); // h = w * k
+          w = Math.min(w, maxH / k);
+          h = w * k;
+        }
+        box = { x: left ? ax - w : ax, y: top ? ay - h : ay, w, h };
+        draw();
+      });
+      const stop = () => { drag = null; };
+      boxEl.addEventListener('pointerup', stop);
+      boxEl.addEventListener('pointercancel', stop);
+
+      const close = (result) => { root.remove(); URL.revokeObjectURL(url); resolve(result); };
+      root.addEventListener('keydown', (e) => {
+        const step = { ArrowLeft: [-0.02, 0], ArrowRight: [0.02, 0], ArrowUp: [0, -0.02], ArrowDown: [0, 0.02] }[e.key];
+        if (e.key === 'Escape') close(null);
+        else if (step) { e.preventDefault(); move(box.x + step[0], box.y + step[1]); }
+      });
+      root.addEventListener('click', async (e) => {
+        const button = e.target.closest('button');
+        if (!button) return;
+        if (button.dataset.r !== undefined) {
+          const value = RATIOS[button.dataset.r][1];
+          ratio = value === -1 ? W / H : value;
+          root.querySelectorAll('[data-r]').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+          fit();
+        } else if (button.dataset.a === 'cancel') close(null);
+        else close((await exportCrop(img, box, file.name)) || file);
+      });
+
+      document.body.appendChild(root);
+      draw();
+      boxEl.focus();
+    });
+  }
+
+  window.cropGalleryFiles = async (files) => {
+    const results = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const loaded = file.type.startsWith('image/') && await loadImage(file);
+      if (!loaded) { results.push(file); continue; } // ditangani oleh pesan error yang sudah ada
+      const cropped = await cropOne(file, loaded, `${i + 1} / ${files.length}`);
+      if (!cropped) return null;
+      results.push(cropped);
+    }
+    return results;
+  };
+})();
